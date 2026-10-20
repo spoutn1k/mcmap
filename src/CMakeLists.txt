@@ -24,6 +24,7 @@ SET(SOURCES ${SOURCES}
     savefile.cpp
     section.cpp
     settings.cpp
+    structure.cpp
     topdown.cpp
     worldloader.cpp
     chunk_format_versions/assert.cpp

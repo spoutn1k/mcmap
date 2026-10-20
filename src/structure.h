@@ -1,6 +1,8 @@
 #pragma once
 
+#include <2DCoordinates.hpp>
 #include <cstdint>
+#include <nbt/nbt.hpp>
 #include <string>
 #include <vector>
 
@@ -15,8 +17,7 @@ struct BoundingBox {
            z <= maxZ;
   }
 
-  // Whether the box overlaps the column of the chunk at chunk coordinates
-  // cX, cZ
+  // Whether the box overlaps the column of the chunk at chunk coordinates cX, cZ
   inline bool overlaps_chunk(int32_t cX, int32_t cZ) const {
     return (minX >> 4) <= cX && cX <= (maxX >> 4) && (minZ >> 4) <= cZ &&
            cZ <= (maxZ >> 4);
@@ -44,5 +45,20 @@ struct Structure {
   std::string id;
   std::vector<BoundingBox> pieces;
 };
+
+namespace structure {
+// References are packed chunk positions pointing to the chunks holding the structure starts: x on the low 32 bits, z on the high 32 bits
+int64_t pack(const Coordinates &);
+Coordinates unpack(int64_t);
+
+// Compound holding the structure starts and references of a raw chunk, or nullptr; it moved out of the `Level` compound in 1.18
+nbt::NBT *compound(nbt::NBT &chunk);
+
+// Key of the structure starts in the compound above, renamed in 1.18
+std::string starts_key(const nbt::NBT &compound);
+
+// Bounding boxes of the pieces of a structure start, stored as [minX, minY, minZ, maxX, maxY, maxZ]
+std::vector<BoundingBox> pieces(const nbt::NBT &start);
+} // namespace structure
 
 } // namespace mcmap
