@@ -58,6 +58,12 @@ struct Chunk {
   // Read the structure starts and references of a raw chunk
   static void read_structures(const nbt_t &, box_array &,
                               std::vector<coordinates> &);
+
+  // Read the structures starting in a raw chunk, each with the boxes of its pieces
+  static void read_structure_starts(const nbt_t &, std::vector<Structure> &);
+
+  // Read the topmost section of a raw chunk holding biomes, without decoding the others; biomes are only stored in sections since 1.18
+  static bool read_top_biomes(const nbt_t &, section_t &);
 };
 
 } // namespace mcmap

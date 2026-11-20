@@ -28,6 +28,13 @@ std::map<int, std::function<void(const nbt::NBT &, std::vector<BoundingBox> &,
         {0, structures_versions::catchall},
 };
 
+std::map<int, std::function<void(const nbt::NBT &, std::vector<Structure> &)>>
+    starts = {
+        {2844, starts_versions::v2844},
+        {1628, starts_versions::v1628},
+        {0, starts_versions::catchall},
+};
+
 } // namespace versions
 
 // The see-through color of every block of the chunks that are not fully generated
@@ -125,6 +132,43 @@ void Chunk::read_structures(const nbt::NBT &chunk, box_array &boxes,
 
   if (structures_it != versions::structures.end())
     structures_it->second(chunk, boxes, refs);
+}
+
+void Chunk::read_structure_starts(const nbt::NBT &chunk,
+                                  std::vector<Structure> &structures) {
+  if (chunk.is_end() || !chunk.contains("DataVersion"))
+    return;
+
+  auto starts_it =
+      compatible(versions::starts, chunk["DataVersion"].get<int>());
+
+  if (starts_it != versions::starts.end())
+    starts_it->second(chunk, structures);
+}
+
+bool Chunk::read_top_biomes(const nbt::NBT &chunk, section_t &top) {
+  if (chunk.is_end() || !chunk.contains("DataVersion"))
+    return false;
+
+  const int version = chunk["DataVersion"].get<int>();
+  auto sections_it = compatible(versions::sections, version);
+
+  if (sections_it == versions::sections.end())
+    return false;
+
+  const nbt::NBT sections = sections_it->second(chunk);
+
+  // Sections are sorted from the bottom up, and the topmost ones can hold only light
+  for (size_t i = sections.size(); i > 0; i--) {
+    Section section(sections[i - 1], version);
+
+    if (!section.biome_palette.empty()) {
+      top = std::move(section);
+      return true;
+    }
+  }
+
+  return false;
 }
 
 } // namespace mcmap

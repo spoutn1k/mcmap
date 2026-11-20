@@ -1,0 +1,84 @@
+#pragma once
+
+#include "../topdown.h"
+#include <QImage>
+#include <QThread>
+#include <QWidget>
+#include <map>
+#include <optional>
+#include <set>
+
+class QAction;
+class QMenu;
+
+// A top-down map of terrain with north on top, to pan and zoom with a mouse or a trackpad, with the chunk and region grids, the boxes of the pieces of the structures of the kinds shown, the X and Z axes, and the block, biome and structures under the cursor drawn over it; it draws its map in the background itself, for embedding it to only take a call to load, and its layers are shown or hidden by its actions, for the window holding it to put them in a menu
+class TopDownView : public QWidget {
+  Q_OBJECT
+
+public:
+  explicit TopDownView(QWidget *parent = nullptr);
+  ~TopDownView();
+
+  // Draw the terrain of a region folder within the area in the background, showing each region as soon as it is drawn and framing the area right away to look around while it loads
+  void load(const fs::path &regionDir, const World::Coordinates &);
+  // Zoom and center the view for the area to fill it
+  void frame(const World::Coordinates &);
+
+protected:
+  bool event(QEvent *) override;
+  void paintEvent(QPaintEvent *) override;
+  void resizeEvent(QResizeEvent *) override;
+  void wheelEvent(QWheelEvent *) override;
+  void mousePressEvent(QMouseEvent *) override;
+  void mouseMoveEvent(QMouseEvent *) override;
+  void mouseReleaseEvent(QMouseEvent *) override;
+  void leaveEvent(QEvent *) override;
+
+private:
+  // The map of a region, with its cells as pixels
+  struct Tile {
+    mcmap::TopDownMap map;
+    QImage image;
+  };
+
+  // The regions drawn, by region coordinates
+  std::map<mcmap::Chunk::coordinates, Tile> tiles;
+
+  // Screen pixels per block, and where the north-west corner of the block 0 0 is on screen
+  double zoom = 1;
+  QPointF offset;
+
+  // The position of the cursor, unset out of the view, and its last one while dragging the view
+  std::optional<QPointF> cursor, drag;
+
+  // The map being drawn and its progress in regions; maps of earlier calls to load are dropped
+  QThread *loading = nullptr;
+  int regionsDone = 0, regionsTotal = 0;
+
+  // The menu showing or hiding the structures by kind, with an action per kind met in the regions drawn, all checked by default
+  QMenu *structuresMenu;
+  // The action of each kind of structure met in the regions drawn, by id
+  std::map<std::string, QAction *> structureKinds;
+  // The ids of the kinds of structures hidden, still hidden in the maps of later calls to load
+  std::set<std::string> hiddenStructures;
+
+  QPointF toScreen(const QPointF &block) const { return offset + block * zoom; }
+  QPointF toBlock(const QPointF &screen) const { return (screen - offset) / zoom; }
+
+  // Zoom by a factor, keeping the block under the anchor in place
+  void zoomAt(const QPointF &anchor, double factor);
+  // Draw lines every step blocks, fading them in as they get further apart on screen
+  void drawGrid(QPainter &, int step, QColor) const;
+  // List a kind of structure in the menu, sorted by id, the first time it is met
+  void addStructureKind(const std::string &id);
+  // Whether the structures are shown, once zoomed in enough
+  bool structuresShown() const;
+  // Draw the boxes of the pieces of the structures of the regions drawn, seen from above, fading them in as chunks get wider on screen
+  void drawStructures(QPainter &) const;
+  // Draw the progress of the map and the block under the cursor in the bottom left corner
+  void drawReadout(QPainter &) const;
+  // The biome of a block, from the map of its region; empty out of the regions drawn or where they were left empty
+  QString biomeAt(int32_t x, int32_t z) const;
+  // The ids of the structures of the kinds shown with pieces holding blocks of a column, from the maps of all the regions drawn as pieces reach out of their region
+  QStringList structuresAt(int32_t x, int32_t z) const;
+};

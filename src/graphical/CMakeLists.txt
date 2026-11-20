@@ -37,5 +37,6 @@ IF(Qt6_FOUND)
         ZLIB::ZLIB
         PNG::PNG
         fmt::fmt-header-only
-        mcmap_core)
+        mcmap_core
+        mcmap_widgets)
 ENDIF()
