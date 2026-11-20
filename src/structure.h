@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace mcmap {
 
@@ -24,6 +26,23 @@ struct BoundingBox {
   inline bool overlaps_height(int32_t lower, int32_t upper) const {
     return minY <= upper && lower <= maxY;
   }
+
+  // Whether the box holds blocks of the column x z
+  inline bool overlaps_column(int32_t x, int32_t z) const {
+    return minX <= x && x <= maxX && minZ <= z && z <= maxZ;
+  }
+
+  // Whether the box holds all the columns of another, seen from above
+  inline bool contains_columns(const BoundingBox &other) const {
+    return minX <= other.minX && other.maxX <= maxX && minZ <= other.minZ &&
+           other.maxZ <= maxZ;
+  }
+};
+
+// A structure as a whole, with the boxes of its pieces
+struct Structure {
+  std::string id;
+  std::vector<BoundingBox> pieces;
 };
 
 } // namespace mcmap

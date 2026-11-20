@@ -5,6 +5,7 @@
 #include "./canvas.h"
 #include "./diagnostics.h"
 #include "./settings.h"
+#include "./topdown.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif

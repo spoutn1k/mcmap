@@ -22,6 +22,7 @@ SET(SOURCES ${SOURCES}
     savefile.cpp
     section.cpp
     settings.cpp
+    topdown.cpp
     worldloader.cpp
     chunk_format_versions/assert.cpp
     chunk_format_versions/get_section.cpp
@@ -51,5 +52,6 @@ IF (OpenMP_FOUND)
 ENDIF()
 
 ADD_SUBDIRECTORY(cli)
+ADD_SUBDIRECTORY(widgets)
 ADD_SUBDIRECTORY(graphical)
 ADD_SUBDIRECTORY(include)

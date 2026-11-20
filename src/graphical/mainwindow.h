@@ -13,6 +13,8 @@ class MainWindow;
 }
 QT_END_NAMESPACE
 
+class TopDownView;
+
 class Renderer : public QObject {
   Q_OBJECT
   QThread renderThread;
@@ -40,6 +42,11 @@ private:
 
   // Folder of the last save loaded successfully, to reopen the picker there
   QString lastSaveDir;
+
+  // The map of the dimension selected, in a window of its own once shown
+  QMainWindow *mapWindow = nullptr;
+  TopDownView *map = nullptr;
+  void loadMap();
 
   std::shared_ptr<spdlog::logger> logger = nullptr;
   void closeEvent(QCloseEvent *);
@@ -87,6 +94,7 @@ private slots:
   void showReport(QStringList);
 
   void on_actionToggleLogs_triggered();
+  void on_actionShowMap_triggered();
   void on_actionDumpColors_triggered();
   void on_actionExit_triggered();
   void on_actionVersion_triggered();

@@ -2,6 +2,7 @@
 #include "./ui_mainwindow.h"
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QRegularExpression>
@@ -9,6 +10,7 @@
 
 #include "../biome.h"
 #include "../mcmap.h"
+#include "../widgets/topdownview.h"
 
 const std::string WATER_ID = "minecraft:water";
 const std::string BEAM_ID = "mcmap:beacon_beam";
@@ -80,6 +82,8 @@ MainWindow::MainWindow(QWidget *parent)
 
   for (auto element : DEFAULT_DISABLED_OPTIONS)
     element->setEnabled(false);
+
+  ui->actionShowMap->setEnabled(false);
 
   // Only shown once a save with an icon is loaded
   ui->saveIconLabel->hide();
@@ -210,6 +214,8 @@ void MainWindow::on_saveSelectButton_clicked() {
   for (auto element : DEFAULT_DISABLED_OPTIONS)
     element->setEnabled(true);
 
+  ui->actionShowMap->setEnabled(true);
+
   ui->dimensionSelectDropDown->clear();
   for (auto &dim : options.save.dimensions)
     ui->dimensionSelectDropDown->addItem(dim.to_string().c_str());
@@ -303,6 +309,10 @@ void MainWindow::on_dimensionSelectDropDown_currentIndexChanged(int index) {
 
   for (auto element : BOUNDARY_INPUTS)
     ok(element);
+
+  // A map shown follows the dimension selected
+  if (mapWindow && mapWindow->isVisible())
+    loadMap();
 }
 
 void check_value(MainWindow *w, QWidget *i, QString text,
@@ -634,6 +644,37 @@ void MainWindow::on_actionToggleLogs_triggered() {
   } else {
     this->log_messages->close();
   }
+}
+
+void MainWindow::on_actionShowMap_triggered() {
+  // A window of its own, closed along with the main one
+  if (!mapWindow) {
+    mapWindow = new QMainWindow(this);
+    map = new TopDownView(mapWindow);
+    mapWindow->setCentralWidget(map);
+    mapWindow->resize(900, 700);
+
+    // The layers of the map in a menu under the title bar, kept in the window rather than in the menu bar of macOS
+    QMenuBar *menus = mapWindow->menuBar();
+    menus->setNativeMenuBar(false);
+    menus->addMenu("Layers")->addActions(map->actions());
+  }
+
+  // The terrain may have changed while the map was hidden; shown first for the dimension to be framed in the window's actual size
+  if (!mapWindow->isVisible()) {
+    mapWindow->show();
+    loadMap();
+  }
+
+  mapWindow->raise();
+  mapWindow->activateWindow();
+}
+
+void MainWindow::loadMap() {
+  mapWindow->setWindowTitle(
+      fmt::format("{} - {}", options.save.name, options.dim.to_string())
+          .c_str());
+  map->load(options.regionDir(), current_dim_bounds);
 }
 
 void MainWindow::on_actionDumpColors_triggered() {

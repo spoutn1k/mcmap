@@ -745,6 +745,7 @@
      <string>File</string>
     </property>
     <addaction name="actionToggleLogs"/>
+    <addaction name="actionShowMap"/>
     <addaction name="actionDumpColors"/>
     <addaction name="actionExit"/>
    </widget>
@@ -773,6 +774,11 @@
   <action name="actionToggleLogs">
    <property name="text">
     <string>Toggle log window</string>
+   </property>
+  </action>
+  <action name="actionShowMap">
+   <property name="text">
+    <string>Show map</string>
    </property>
   </action>
   <action name="actionExit">
