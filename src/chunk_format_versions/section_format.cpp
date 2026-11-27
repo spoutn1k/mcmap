@@ -225,11 +225,15 @@ void catchall(Section *, const nbt::NBT &) {
 } // namespace init_versions
 
 namespace biomes_versions {
-void v2836(Section *target, const nbt::NBT &raw_section) {
-  // NEW in 1.18, biomes moved from the chunk to the sections, with a palette of namespaced ids like the blocks. The length in bits of an index is the log2 of the palette's size, with no minimum, and a section with a single biome has no data array.
+namespace {
+// Read the biome palette of a section, then return its data array if it holds `entries` indexes, with the length in bits of an index; nullptr when there is no data to decode
+const nbt::NBT::tag_long_array_t *read_biomes(Section *target,
+                                              const nbt::NBT &raw_section,
+                                              const size_t entries,
+                                              uint8_t &bits) {
   if (!raw_section.contains("biomes") ||
       !raw_section["biomes"].contains("palette"))
-    return;
+    return nullptr;
 
   const nbt::NBT &biomes = raw_section["biomes"];
 
@@ -237,30 +241,64 @@ void v2836(Section *target, const nbt::NBT &raw_section) {
     target->biome_palette.push_back(biome.get<std::string>());
 
   if (!biomes.contains("data"))
-    return;
+    return nullptr;
 
   const nbt::NBT::tag_long_array_t *data =
       biomes["data"].get<const nbt::NBT::tag_long_array_t *>();
 
-  uint8_t bits = 0;
+  bits = 0;
   while ((size_t(1) << bits) < target->biome_palette.size())
     bits++;
 
   if (!bits)
-    return;
+    return nullptr;
 
   // Indexes do not span two longs, as in the block states since 1.16
   const uint8_t perLong = 64 / bits;
 
-  if (data->size() < (target->biomes.size() + perLong - 1) / perLong) {
+  if (data->size() < (entries + perLong - 1) / perLong) {
     logger::trace("Section {}: biome data too short", target->Y);
-    return;
+    return nullptr;
   }
 
-  for (size_t index = 0; index < target->biomes.size(); index++)
+  return data;
+}
+} // namespace
+
+void v2836(Section *target, const nbt::NBT &raw_section) {
+  // NEW in 1.18, biomes moved from the chunk to the sections, with a palette of namespaced ids like the blocks. They are stored per cell of 4x4x4 blocks, indexed x + 4z + 16y. The length in bits of an index is the log2 of the palette's size, with no minimum, and a section with a single biome has no data array.
+  uint8_t bits;
+  const nbt::NBT::tag_long_array_t *data =
+      read_biomes(target, raw_section, 64, bits);
+
+  if (!data)
+    return;
+
+  const uint8_t perLong = 64 / bits;
+
+  // Give each block the biome of its cell
+  for (size_t index = 0; index < target->biomes.size(); index++) {
+    const size_t x = index & 0xf, z = (index >> 4) & 0xf, y = index >> 8;
+    const size_t cell = (x >> 2) + 4 * (z >> 2) + 16 * (y >> 2);
+
     target->biomes[index] =
-        (uint64_t((*data)[index / perLong]) >> ((index % perLong) * bits)) &
+        (uint64_t((*data)[cell / perLong]) >> ((cell % perLong) * bits)) &
         ((uint64_t(1) << bits) - 1);
+  }
+}
+
+void v5131(Section *target, const nbt::NBT &raw_section) {
+  // NEW in 26.4, biomes are stored per block instead of per cell of 4x4x4 blocks, in the layout of the block states but with no minimum length for an index. First seen in 26.4-pre-1: an earlier 26.4 snapshot may have introduced it.
+  Section::block_array indexes;
+  uint8_t bits;
+  const nbt::NBT::tag_long_array_t *data =
+      read_biomes(target, raw_section, indexes.size(), bits);
+
+  if (!data)
+    return;
+
+  block_states_versions::post116(bits, data, indexes);
+  std::copy(indexes.begin(), indexes.end(), target->biomes.begin());
 }
 
 void catchall(Section *, const nbt::NBT &) {

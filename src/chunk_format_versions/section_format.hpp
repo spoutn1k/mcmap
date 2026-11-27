@@ -28,6 +28,8 @@ void catchall(Section *, const nbt::NBT &);
 namespace biomes_versions {
 void v2836(Section *, const nbt::NBT &);
 
+void v5131(Section *, const nbt::NBT &);
+
 void catchall(Section *, const nbt::NBT &);
 } // namespace biomes_versions
 } // namespace versions

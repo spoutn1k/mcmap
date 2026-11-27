@@ -12,8 +12,8 @@ struct Section {
   // Each index in the array above points to a block in the palette and a color in the following array
   using color_array = std::vector<const Colors::Block *>;
   using light_array = std::array<uint8_t, 2048>;
-  // Since 1.18, biomes are stored per cell of 4x4x4 blocks as an index in the biome palette
-  using biome_array = std::array<uint8_t, 64>;
+  // Since 1.18, biomes are stored as an index in the biome palette, per block like the block states; saves before 26.4 hold them per cell of 4x4x4 blocks, spread over the blocks of each cell
+  using biome_array = std::array<uint8_t, 4096>;
 
   // The vertical index of the section
   int8_t Y;
@@ -75,7 +75,7 @@ struct Section {
 
   inline biome_array::value_type biome_at(uint8_t x, uint8_t y,
                                           uint8_t z) const {
-    return biomes[(x >> 2) + 4 * (z >> 2) + 4 * 4 * (y >> 2)];
+    return biomes[x + 16 * z + 16 * 16 * y];
   }
 
   inline const nbt::NBT &state_at(uint8_t x, uint8_t y, uint8_t z) const {

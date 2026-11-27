@@ -12,6 +12,7 @@ std::map<int, std::function<void(Section *, const nbt::NBT &)>> init = {
 };
 
 std::map<int, std::function<void(Section *, const nbt::NBT &)>> biomes = {
+    {5131, biomes_versions::v5131},
     {2836, biomes_versions::v2836},
     {0, biomes_versions::catchall},
 };
