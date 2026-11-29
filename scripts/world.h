@@ -122,6 +122,12 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
                    Save &destination_entities, const ChunkCoordinates &pos,
                    const std::vector<BoundingBox> &boxes);
 
+// Remove the light stored in a chunk for the game to compute it again, as it would otherwise keep the light of blocks no longer there
+void erase_light(nbt::NBT &chunk);
+
+// Erase the light of the modified chunks and of the chunks around them, which the light of their former blocks can reach, marking those modified
+void erase_light_around(Save &world);
+
 // Copy the selected blocks of the source chunk to the target chunk, in the target's format, with their block entities and ticks
 bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                 const Selection &selected);

@@ -101,6 +101,33 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
     destination_entities.modified.insert(pos);
 }
 
+void erase_light(nbt::NBT &chunk) {
+  // The game loads the light it finds even when told it is not computed, so it is removed from every section, as the game does when erasing its cached data
+  if (nbt::NBT *sections = chunk_list(chunk, "sections", "Sections"))
+    for (auto &section : *sections) {
+      section.erase("BlockLight");
+      section.erase("SkyLight");
+    }
+
+  mcmap::Chunk::level(chunk)["isLightOn"] = nbt::NBT(int8_t(0), "isLightOn");
+}
+
+void erase_light_around(Save &world) {
+  // Light travels 15 blocks at most, so it reaches into the 8 chunks around, diagonals included
+  std::set<ChunkCoordinates> reached;
+
+  for (const auto &pos : world.modified)
+    for (int32_t dx = -1; dx <= 1; dx++)
+      for (int32_t dz = -1; dz <= 1; dz++)
+        reached.insert({pos.x + dx, pos.z + dz});
+
+  for (const auto &pos : reached)
+    if (nbt::NBT *chunk = world.chunk(pos)) {
+      erase_light(*chunk);
+      world.modified.insert(pos);
+    }
+}
+
 bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                 const std::vector<BoundingBox> &boxes) {
   return copy_chunk(source, destination, pos,
