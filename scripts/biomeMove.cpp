@@ -381,10 +381,10 @@ void usage(const char *binary) {
              "[X Z]\n\n"
              "Copy the blocks of the SOURCE world whose biome is one of the "
              "biomes to the same\nposition in the TARGET world, which is "
-             "modified in place: blocks, biomes, block\nentities and ticks, but "
-             "not entities. With a block position X Z, only copy the\nblocks of "
-             "the biomes connected through their faces to the ones in the "
-             "column of\nblocks at X Z.\n"
+             "modified in place: blocks, biomes, block\nentities and ticks. "
+             "With a block position X Z, only copy the blocks of the\nbiomes "
+             "connected through their faces to the ones in the column of "
+             "blocks at X Z.\n"
              "Nothing is copied if the biomes border chunks the SOURCE has not "
              "generated\nbut the TARGET has, or cover chunks of the TARGET the "
              "game has yet to upgrade\nto hold them.\n\n"
@@ -392,6 +392,9 @@ void usage(const char *binary) {
              "repeatable\n"
              "  -dim[ension] NAME  dimension to use; default is overworld\n"
              "  -n                 dry run, do not write anything\n"
+             "  -relight           erase the light stored in and around the "
+             "modified chunks,\n                     for the game to compute "
+             "it again\n"
              "  -v[erbose]         toggle debug mode\n",
              binary);
 }
@@ -402,7 +405,7 @@ int main(int argc, char **argv) {
 
   Dimension dim("overworld");
   std::set<std::string> biomes;
-  bool dry_run = false;
+  bool dry_run = false, relight = false;
   std::vector<std::string> positional;
 
   for (int i = 1; i < argc; i++) {
@@ -416,6 +419,8 @@ int main(int argc, char **argv) {
     }
     else if (option == "-n")
       dry_run = true;
+    else if (option == "-relight")
+      relight = true;
     else if (option == "-v" || option == "-verbose")
       logger::set_level(spdlog::level::debug);
     else if (option == "-h" || option == "-help") {
@@ -597,6 +602,9 @@ int main(int argc, char **argv) {
   logger::info("{} blocks over {} chunks to copy, {} chunks missing from the "
                "target skipped",
                copied, selected.size() - skipped, skipped);
+
+  if (relight)
+    erase_light_around(destination);
 
   if (dry_run) {
     logger::info("Dry run: {} chunks would be written",
