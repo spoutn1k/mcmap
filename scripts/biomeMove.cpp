@@ -5,6 +5,8 @@
 
 // Biomes are stored in the sections since 1.18
 #define SECTION_BIOMES 2836
+// Biomes are stored per block instead of per cell of 4x4x4 blocks since 26.4
+#define BLOCK_BIOMES 5131
 
 // Vertical indexes of the sections of a chunk holding at least one of the biomes
 std::set<int8_t> matching_sections(nbt::NBT &chunk,
@@ -28,23 +30,35 @@ std::set<int8_t> matching_sections(nbt::NBT &chunk,
   return matching;
 }
 
-// Replace the biomes of the target sections by the source ones; the sections copy_chunk created already have them
-void copy_biomes(nbt::NBT &from, nbt::NBT &to, const std::set<int8_t> &Ys) {
-  std::map<int8_t, const nbt::NBT *> source_biomes;
+// Replace the biomes of the target sections by the source ones, in the format of the target
+bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const std::set<int8_t> &Ys) {
+  const int source_version = from["DataVersion"].get<int>(),
+            target_version = to["DataVersion"].get<int>();
+  std::map<int8_t, const nbt::NBT *> source_sections;
 
   for (const auto &raw : *chunk_list(from, "sections", "Sections"))
     if (raw.contains("Y") && raw.contains("biomes"))
-      source_biomes[raw["Y"].get<int8_t>()] = &raw["biomes"];
+      source_sections[raw["Y"].get<int8_t>()] = &raw;
 
   for (auto &raw : *chunk_list(to, "sections", "Sections")) {
     if (!raw.contains("Y"))
       continue;
 
-    auto biomes = source_biomes.find(raw["Y"].get<int8_t>());
+    auto origin = source_sections.find(raw["Y"].get<int8_t>());
 
-    if (biomes != source_biomes.end() && Ys.count(biomes->first))
-      raw["biomes"] = *biomes->second;
+    if (origin == source_sections.end() || !Ys.count(origin->first))
+      continue;
+
+    Section target(raw, target_version);
+    const Section source(*origin->second, source_version);
+    target.biomes = source.biomes;
+    target.biome_palette = source.biome_palette;
+
+    if (!target.to_nbt(raw, target_version))
+      return false;
   }
+
+  return true;
 }
 
 // Sections holding the biomes in each chunk of the source, read on demand; std::nullopt for the chunks missing or not fully generated
@@ -155,17 +169,121 @@ ungenerated(Index &index, Save &destination,
   return missing;
 }
 
+// Finish the upgrade the game started on a chunk saved before 26.4, left waiting for its biomes to be generated again per block: they are spread from the cells the game kept instead. Returns false if the chunk is not waiting for this alone, the chunk being then partly modified.
+bool finish_upgrade(nbt::NBT &chunk) {
+  if (!chunk.is_compound() || !chunk.contains("retrogen") ||
+      chunk["DataVersion"].get<int>() < BLOCK_BIOMES)
+    return false;
+
+  const nbt::NBT &retrogen = chunk["retrogen"];
+
+  if (!retrogen.contains("target_status") ||
+      !retrogen.contains("statuses_to_rerun") ||
+      retrogen["statuses_to_rerun"].size() != 1 ||
+      retrogen["statuses_to_rerun"][0].get<std::string>() != "minecraft:biomes")
+    return false;
+
+  // A chunk being generated holds its entities, which the full ones keep in the entity regions
+  if (chunk.contains("entities") && chunk["entities"].size())
+    return false;
+
+  nbt::NBT *sections = chunk_list(chunk, "sections", "Sections");
+  if (!sections)
+    return false;
+
+  for (auto &raw : *sections) {
+    if (!raw.contains("Y") || !raw.contains("noise_biomes"))
+      continue;
+
+    const nbt::NBT cells(nbt::NBT::tag_compound_t(
+        {{"Y", raw["Y"]}, {"biomes", raw["noise_biomes"]}}));
+
+    if (!Section(cells, BLOCK_BIOMES - 1)
+             .to_nbt(raw, chunk["DataVersion"].get<int>()))
+      return false;
+
+    raw.erase("noise_biomes");
+  }
+
+  chunk["status"] = nbt::NBT(retrogen["target_status"].get<std::string>(),
+                             "status");
+  chunk.erase("retrogen");
+  chunk.erase("entities");
+  return true;
+}
+
+// The selected chunks of the target the game has yet to upgrade to hold the biomes of the source per block: saved before 26.4, or upgraded but left with more to generate than their biomes
+std::set<ChunkCoordinates>
+outdated(Save &source, Save &destination,
+         const std::map<ChunkCoordinates, std::set<int8_t>> &selected) {
+  std::set<ChunkCoordinates> chunks;
+
+  for (const auto &[pos, Ys] : selected) {
+    if (nbt::NBT *to = destination.chunk(pos)) {
+      if ((*to)["DataVersion"].get<int>() < BLOCK_BIOMES &&
+          (*source.chunk(pos))["DataVersion"].get<int>() >= BLOCK_BIOMES)
+        chunks.insert(pos);
+      continue;
+    }
+
+    // The chunks being upgraded are not fully generated, and list the generation steps to run again
+    nbt::NBT chunk;
+    if (destination.region(pos).get_chunk(pos, chunk) && chunk.is_compound() &&
+        chunk.contains("retrogen"))
+      chunks.insert(pos);
+  }
+
+  return chunks;
+}
+
+// Group the chunks touching each other, as their number and center, to give a position per area
+std::vector<std::pair<size_t, ChunkCoordinates>>
+areas(const std::set<ChunkCoordinates> &chunks) {
+  std::set<ChunkCoordinates> left = chunks;
+  std::vector<std::pair<size_t, ChunkCoordinates>> groups;
+
+  while (!left.empty()) {
+    std::vector<ChunkCoordinates> stack = {*left.begin()};
+    size_t size = 0;
+    int64_t sumX = 0, sumZ = 0;
+    left.erase(left.begin());
+
+    while (!stack.empty()) {
+      const ChunkCoordinates pos = stack.back();
+      stack.pop_back();
+      size++;
+      sumX += pos.x;
+      sumZ += pos.z;
+
+      for (int32_t dx = -1; dx <= 1; dx++)
+        for (int32_t dz = -1; dz <= 1; dz++) {
+          auto next = left.find({pos.x + dx, pos.z + dz});
+          if (next != left.end()) {
+            stack.push_back(*next);
+            left.erase(next);
+          }
+        }
+    }
+
+    groups.push_back(
+        {size, {int32_t(sumX / int64_t(size)), int32_t(sumZ / int64_t(size))}});
+  }
+
+  return groups;
+}
+
 void usage(const char *binary) {
   fmt::print(stderr,
              "Usage: {} [options] -biome NAME [-biome NAME ...] SOURCE TARGET "
              "[X Z]\n\n"
              "Copy the sections (16x16x16 blocks) of the SOURCE world holding "
              "one of the\nbiomes to the same position in the TARGET world, "
-             "which is modified in place:\nblocks, biomes, block entities, "
-             "ticks and entities. With a block position X Z,\nonly copy the "
+             "which is modified in place:\nblocks, biomes, block entities and "
+             "ticks, but not entities. With a block position\nX Z, only copy the "
              "area of the biomes found there, as far as its sections touch.\n"
              "Nothing is copied if the biomes border chunks the SOURCE has not "
-             "generated\nbut the TARGET has.\n\n"
+             "generated\nbut the TARGET has, or cover chunks of the TARGET the "
+             "game has yet to upgrade\nto hold them.\n\n"
              "  -biome NAME        biome to import, as minecraft:sulfur_caves; "
              "repeatable\n"
              "  -dim[ension] NAME  dimension to use; default is overworld\n"
@@ -227,9 +345,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  Save source(source_dir), destination(target_dir),
-      source_entities(source_dir.parent_path() / "entities", false),
-      destination_entities(target_dir.parent_path() / "entities", false);
+  Save source(source_dir), destination(target_dir);
 
   // Find the sections without keeping the source chunks in memory: only the selected ones are loaded again below
   std::map<ChunkCoordinates, std::set<int8_t>> selected;
@@ -269,44 +385,50 @@ int main(int argc, char **argv) {
       ungenerated(index, destination, selected);
 
   if (!missing.empty()) {
-    // Group the missing chunks touching each other, to give a position to generate per area
-    std::set<ChunkCoordinates> left = missing;
-    std::vector<std::pair<size_t, ChunkCoordinates>> areas;
-
-    while (!left.empty()) {
-      std::vector<ChunkCoordinates> stack = {*left.begin()};
-      size_t size = 0;
-      int64_t sumX = 0, sumZ = 0;
-      left.erase(left.begin());
-
-      while (!stack.empty()) {
-        const ChunkCoordinates pos = stack.back();
-        stack.pop_back();
-        size++;
-        sumX += pos.x;
-        sumZ += pos.z;
-
-        for (int32_t dx = -1; dx <= 1; dx++)
-          for (int32_t dz = -1; dz <= 1; dz++) {
-            auto next = left.find({pos.x + dx, pos.z + dz});
-            if (next != left.end()) {
-              stack.push_back(*next);
-              left.erase(next);
-            }
-          }
-      }
-
-      areas.push_back(
-          {size,
-           {int32_t(sumX / int64_t(size)), int32_t(sumZ / int64_t(size))}});
-    }
+    const auto groups = areas(missing);
 
     logger::error("The biomes border {} chunks the source has not generated "
                   "but the target has, in {} areas; generate them in the "
                   "source and run again:",
-                  missing.size(), areas.size());
+                  missing.size(), groups.size());
 
-    for (const auto &[size, center] : areas)
+    for (const auto &[size, center] : groups)
+      logger::error("  {} chunks around block {} {}", size, (center.x << 4) + 8,
+                    (center.z << 4) + 8);
+
+    return 1;
+  }
+
+  size_t finished = 0;
+
+  for (const auto &[pos, Ys] : selected) {
+    nbt::NBT chunk;
+
+    if (!destination.chunk(pos) &&
+        destination.region(pos).get_chunk(pos, chunk) &&
+        finish_upgrade(chunk)) {
+      destination.chunks[pos] = std::move(chunk);
+      finished++;
+    }
+  }
+
+  if (finished)
+    logger::info("Finished the upgrade the game started on {} chunks of the "
+                 "target, with their former biomes spread per block",
+                 finished);
+
+  const std::set<ChunkCoordinates> upgrading =
+      outdated(source, destination, selected);
+
+  if (!upgrading.empty()) {
+    const auto groups = areas(upgrading);
+
+    logger::error("The biomes cover {} chunks the game has yet to upgrade in "
+                  "the target to hold them, in {} areas; load them in the "
+                  "game and run again:",
+                  upgrading.size(), groups.size());
+
+    for (const auto &[size, center] : groups)
       logger::error("  {} chunks around block {} {}", size, (center.x << 4) + 8,
                     (center.z << 4) + 8);
 
@@ -342,9 +464,9 @@ int main(int argc, char **argv) {
     if (!copy_chunk(source, destination, pos, boxes))
       return 1;
 
-    copy_biomes(*source.chunk(pos), *to, Ys);
-    copy_entities(source, source_entities, destination, destination_entities,
-                  pos, boxes);
+    if (!copy_biomes(*source.chunk(pos), *to, Ys))
+      return 1;
+
     sections += Ys.size();
   }
 
@@ -353,19 +475,16 @@ int main(int argc, char **argv) {
                sections, selected.size() - skipped, skipped);
 
   if (dry_run) {
-    logger::info("Dry run: {} chunks and {} entity chunks would be written",
-                 destination.modified.size(),
-                 destination_entities.modified.size());
+    logger::info("Dry run: {} chunks would be written",
+                 destination.modified.size());
     return 0;
   }
 
-  if (!destination.save() || !destination_entities.save()) {
+  if (!destination.save()) {
     logger::error("Writing the target world failed");
     return 1;
   }
 
-  logger::info("Wrote {} chunks and {} entity chunks",
-               destination.modified.size(),
-               destination_entities.modified.size());
+  logger::info("Wrote {} chunks", destination.modified.size());
   return 0;
 }

@@ -102,9 +102,10 @@ Section::Section(const nbt::NBT &raw_section, const int dataVersion,
 }
 
 namespace {
-// Pack block indexes of `bits` bits into longs. Before 1.16, indexes are packed back to back and can span two longs; since then, longs are padded with 0s when an index cannot fit.
-std::vector<uint64_t> pack(const Section::block_array &indexes,
-                           const uint8_t bits, const bool spanning) {
+// Pack palette indexes of `bits` bits into longs. Before 1.16, indexes are packed back to back and can span two longs; since then, longs are padded with 0s when an index cannot fit.
+template <typename Indexes>
+std::vector<uint64_t> pack(const Indexes &indexes, const uint8_t bits,
+                           const bool spanning) {
   std::vector<uint64_t> states;
 
   if (spanning) {
@@ -152,6 +153,59 @@ bool serialize(const std::vector<BlockState> &palette, const int dataVersion,
                        return entry.get_type() == entries.front().get_type();
                      });
 }
+
+// Drop the palette entries no index uses, keeping the order of the others, and point the indexes to the entries left. Returns false if an index is outside the palette.
+template <typename Entry, typename Indexes>
+bool compact(const std::vector<Entry> &palette, Indexes &indexes,
+             std::vector<Entry> &compacted) {
+  std::vector<bool> used(palette.size(), false);
+
+  for (const auto index : indexes) {
+    if (index >= palette.size())
+      return false;
+
+    used[index] = true;
+  }
+
+  std::vector<size_t> remap(palette.size());
+  compacted.clear();
+
+  for (size_t i = 0; i < palette.size(); i++) {
+    if (used[i]) {
+      remap[i] = compacted.size();
+      compacted.push_back(palette[i]);
+    }
+  }
+
+  for (auto &index : indexes)
+    index = remap[index];
+
+  return true;
+}
+
+// Biome indexes in the layout of `dataVersion`: per block since 26.4, per cell of 4x4x4 blocks indexed x + 4z + 16y before. Returns false if the blocks of a cell do not share their biome, which the older layout cannot hold.
+bool biome_layout(const Section::biome_array &biomes, const int dataVersion,
+                  std::vector<uint8_t> &indexes) {
+  if (dataVersion >= 5131) {
+    indexes.assign(biomes.begin(), biomes.end());
+    return true;
+  }
+
+  indexes.assign(64, 0);
+
+  for (size_t index = 0; index < biomes.size(); index++) {
+    const size_t x = index & 0xf, z = (index >> 4) & 0xf, y = index >> 8;
+    const size_t cell = (x >> 2) + 4 * (z >> 2) + 16 * (y >> 2);
+
+    // The corner of a cell comes first among its blocks, and sets the biome the others must have
+    if (!(x & 3) && !(z & 3) && !(y & 3))
+      indexes[cell] = biomes[index];
+    else if (indexes[cell] != biomes[index])
+      return false;
+  }
+
+  return true;
+}
 } // namespace
 
 bool Section::to_nbt(nbt::NBT &section, const int dataVersion) const {
@@ -161,47 +215,74 @@ bool Section::to_nbt(nbt::NBT &section, const int dataVersion) const {
     return false;
   }
 
-  if (palette.empty())
-    return true;
+  // Since 1.18, the biomes are stored in the sections too
+  const bool with_biomes = dataVersion >= 2836 && !biome_palette.empty();
+  std::vector<uint8_t> biome_indexes;
+  std::vector<std::string> biome_entries;
 
-  // Drop the palette entries no block uses, keeping the order of the others
-  std::vector<bool> used(palette.size(), false);
+  if (with_biomes) {
+    if (!biome_layout(biomes, dataVersion, biome_indexes)) {
+      logger::error("Section {}: biomes vary inside cells of 4x4x4 blocks, "
+                    "which DataVersion {} cannot hold",
+                    Y, dataVersion);
+      return false;
+    }
 
-  for (const auto index : blocks) {
-    if (index >= palette.size()) {
+    if (!compact(biome_palette, biome_indexes, biome_entries)) {
+      logger::error("Section {}: biome is undefined in palette", Y);
+      return false;
+    }
+  }
+
+  block_array indexes = blocks;
+  std::vector<BlockState> compacted;
+  std::vector<nbt::NBT> entries;
+
+  if (!palette.empty()) {
+    if (!compact(palette, indexes, compacted)) {
       logger::error("Section {}: block is undefined in palette", Y);
       return false;
     }
 
-    used[index] = true;
-  }
-
-  std::vector<block_array::value_type> remap(palette.size());
-  std::vector<BlockState> compacted;
-
-  for (size_t i = 0; i < palette.size(); i++) {
-    if (used[i]) {
-      remap[i] = compacted.size();
-      compacted.push_back(palette[i]);
+    if (!serialize(compacted, dataVersion, entries)) {
+      logger::error("Section {}: palette entries of different types cannot "
+                    "be written to a list",
+                    Y);
+      return false;
     }
   }
 
-  block_array indexes;
-  for (size_t i = 0; i < blocks.size(); i++)
-    indexes[i] = remap[blocks[i]];
+  // Nothing is written before both are converted, so that a section that cannot be is left as it was
+  if (with_biomes) {
+    if (!section.contains("biomes") || !section["biomes"].is_compound())
+      section["biomes"] = nbt::NBT(nbt::NBT::tag_compound_t(), "biomes");
+
+    std::vector<nbt::NBT> names;
+    for (const auto &name : biome_entries)
+      names.push_back(nbt::NBT(name));
+
+    nbt::NBT &biome_states = section["biomes"];
+    biome_states["palette"] = nbt::NBT(names, "palette");
+
+    // The length in bits of a biome is the log2 of the palette's size, with no minimum: a section with a single biome has no data array
+    uint8_t bits = 0;
+    while ((size_t(1) << bits) < biome_entries.size())
+      bits++;
+
+    if (!bits)
+      biome_states.erase("data");
+    else
+      biome_states["data"] =
+          nbt::NBT(pack(biome_indexes, bits, false), "data");
+  }
+
+  if (palette.empty())
+    return true;
 
   // The length in bits of a block is the log2 of the palette's size or 4, whichever is greatest
   uint8_t bits = 4;
   while ((size_t(1) << bits) < compacted.size())
     bits++;
-
-  std::vector<nbt::NBT> entries;
-  if (!serialize(compacted, dataVersion, entries)) {
-    logger::error("Section {}: palette entries of different types cannot be "
-                  "written to a list",
-                  Y);
-    return false;
-  }
 
   if (dataVersion < 2840) {
     section["Palette"] = nbt::NBT(entries, "Palette");

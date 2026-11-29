@@ -127,8 +127,9 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
       source_sections[raw["Y"].get<int8_t>()] = &raw;
 
   auto *target_list = to_sections->get<nbt::NBT::tag_list_t *>();
+  std::set<int8_t> created;
 
-  // Sections absent from older chunks are filled with air
+  // Sections absent from older chunks are filled with air, with the biomes of the source
   for (const auto &[Y, raw] : source_sections) {
     bool present = false;
     for (const auto &section : *target_list)
@@ -141,12 +142,13 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                                 }))
       continue;
 
-    nbt::NBT created(nbt::NBT::tag_compound_t(), "");
-    created["Y"] = nbt::NBT(int8_t(Y), "Y");
+    nbt::NBT section(nbt::NBT::tag_compound_t(), "");
+    section["Y"] = nbt::NBT(int8_t(Y), "Y");
     if (raw->contains("biomes"))
-      created["biomes"] = (*raw)["biomes"];
+      section["biomes"] = (*raw)["biomes"];
 
-    target_list->push_back(std::move(created));
+    target_list->push_back(std::move(section));
+    created.insert(Y);
   }
 
   for (auto &raw : *target_list) {
@@ -154,14 +156,17 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
       continue;
 
     const int8_t Y = raw["Y"].get<int8_t>();
-    Section target(raw, target_version);
+    const bool fresh = created.count(Y);
+
+    // The biomes of the created sections are still in the format of the source, and need to be written in the target's
+    Section target(raw, fresh ? source_version : target_version);
+    bool changed = fresh;
 
     // Sections without blocks are filled with air, and need it in their palette as the blocks point to the first entry
     if (target.palette.empty())
       target.palette.push_back(BlockState("minecraft:air"));
 
     auto source_raw = source_sections.find(Y);
-    bool changed = false;
 
     if (source_raw != source_sections.end()) {
       Section origin(*source_raw->second, source_version);

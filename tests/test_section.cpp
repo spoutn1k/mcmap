@@ -325,3 +325,96 @@ TEST_F(TestSection, TestToNbtMixedPalette) {
     ASSERT_EQ(written.size(), 1);
   }
 }
+
+namespace {
+// Compare two sections biome by biome, as their palettes may be ordered differently
+void expect_same_biomes(const Section &a, const Section &b) {
+  for (uint8_t x = 0; x < 16; x++)
+    for (uint8_t y = 0; y < 16; y++)
+      for (uint8_t z = 0; z < 16; z++)
+        ASSERT_EQ(a.biome_palette[a.biome_at(x, y, z)],
+                  b.biome_palette[b.biome_at(x, y, z)]);
+}
+
+// A section where each cell of 4x4x4 blocks has one of 3 biomes
+Section biome_cells() {
+  Section section;
+  section.biome_palette = {"minecraft:plains", "minecraft:forest",
+                           "minecraft:desert"};
+
+  for (size_t i = 0; i < section.biomes.size(); i++) {
+    const size_t x = i & 0xf, z = (i >> 4) & 0xf, y = i >> 8;
+    section.biomes[i] = ((x >> 2) + 4 * (z >> 2) + 16 * (y >> 2)) % 3;
+  }
+
+  return section;
+}
+
+size_t biome_longs(nbt::NBT &section) {
+  return section["biomes"]["data"]
+      .get<const nbt::NBT::tag_long_array_t *>()
+      ->size();
+}
+} // namespace
+
+TEST_F(TestSection, TestToNbtBiomes) {
+  const Section original = biome_cells();
+
+  // 3 biomes need 2 bits: 64 cells fit in 2 longs before 26.4, 4096 blocks in 128 since
+  for (const int version : {2836, 3100, 5009, 5131}) {
+    nbt::NBT written = empty_section();
+    ASSERT_TRUE(original.to_nbt(written, version));
+    ASSERT_EQ(biome_longs(written), version >= 5131 ? 128 : 2);
+
+    Section result(written, version);
+    expect_same_biomes(original, result);
+  }
+
+  // Cells read from an older format are written per block
+  nbt::NBT cells = empty_section();
+  ASSERT_TRUE(original.to_nbt(cells, 5009));
+
+  nbt::NBT blocks = empty_section();
+  ASSERT_TRUE(Section(cells, 5009).to_nbt(blocks, 5131));
+  expect_same_biomes(original, Section(blocks, 5131));
+
+  // Before 1.18, the biomes are not stored in the sections
+  nbt::NBT legacy = empty_section();
+  ASSERT_TRUE(original.to_nbt(legacy, 2835));
+  ASSERT_FALSE(legacy.contains("biomes"));
+}
+
+TEST_F(TestSection, TestToNbtBiomesPerBlock) {
+  // Since 26.4, the blocks of a cell can have biomes of their own
+  Section original = biome_cells();
+  original.biomes[1] = 2;
+
+  nbt::NBT written = empty_section();
+  ASSERT_TRUE(original.to_nbt(written, 5131));
+  expect_same_biomes(original, Section(written, 5131));
+
+  // Older formats cannot hold them, and the section is left as it was
+  for (const int version : {2836, 5009}) {
+    nbt::NBT older = empty_section();
+    ASSERT_FALSE(original.to_nbt(older, version));
+    ASSERT_EQ(older.size(), 1);
+  }
+}
+
+TEST_F(TestSection, TestToNbtBiomesDropsUnused) {
+  Section original;
+  original.biome_palette = {"minecraft:plains", "minecraft:forest"};
+  original.biomes.fill(1);
+
+  // A section with a single biome has no data
+  for (const int version : {5009, 5131}) {
+    nbt::NBT written = empty_section();
+    ASSERT_TRUE(original.to_nbt(written, version));
+    ASSERT_EQ(written["biomes"]["palette"].size(), 1);
+    ASSERT_EQ(written["biomes"]["palette"][0].get<std::string>(),
+              "minecraft:forest");
+    ASSERT_FALSE(written["biomes"].contains("data"));
+
+    expect_same_biomes(original, Section(written, version));
+  }
+}
