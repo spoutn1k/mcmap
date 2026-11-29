@@ -4,12 +4,16 @@
 #include "../src/savefile.h"
 #include "../src/structure.h"
 #include <algorithm>
+#include <functional>
 #include <logger.hpp>
 #include <map>
 #include <set>
 
 using mcmap::BoundingBox;
 using ChunkCoordinates = mcmap::Chunk::coordinates;
+
+// Whether the block at the coordinates x y z is to be copied
+using Selection = std::function<bool(int32_t, int32_t, int32_t)>;
 
 // A world's chunks, read from and written back to its region files; `terrain` is unset for the entity regions, whose chunks hold no blocks
 struct Save {
@@ -106,9 +110,8 @@ bool replace(const nbt::NBT *source, nbt::NBT *target, Predicate selected) {
   return changed;
 }
 
-// Replace the positioned entries (block entities, ticks) of `target` inside the boxes by the ones of `source`
-void transfer(nbt::NBT *source, nbt::NBT *target,
-              const std::vector<BoundingBox> &boxes);
+// Replace the positioned entries (block entities, ticks) of `target` at the selected blocks by the ones of `source`
+void transfer(nbt::NBT *source, nbt::NBT *target, const Selection &selected);
 
 // Entity list of a chunk: in the terrain chunk before 1.17, then in a chunk of the entity regions, created if missing when `create` is set
 nbt::NBT *entity_list(Save &world, Save &entities, const ChunkCoordinates &pos,
@@ -119,6 +122,10 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
                    Save &destination_entities, const ChunkCoordinates &pos,
                    const std::vector<BoundingBox> &boxes);
 
-// Copy the blocks of the source chunk inside the boxes to the target chunk, in the target's format, with their block entities and ticks
+// Copy the selected blocks of the source chunk to the target chunk, in the target's format, with their block entities and ticks
+bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
+                const Selection &selected);
+
+// Copy the blocks of the source chunk inside the boxes to the target chunk, as above
 bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                 const std::vector<BoundingBox> &boxes);

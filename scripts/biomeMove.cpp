@@ -1,20 +1,23 @@
 #include "../src/biome.h"
 #include "./world.h"
+#include <bitset>
 #include <optional>
-#include <queue>
 
 // Biomes are stored in the sections since 1.18
 #define SECTION_BIOMES 2836
 // Biomes are stored per block instead of per cell of 4x4x4 blocks since 26.4
 #define BLOCK_BIOMES 5131
 
-// Vertical indexes of the sections of a chunk holding at least one of the biomes
-std::set<int8_t> matching_sections(nbt::NBT &chunk,
-                                   const std::set<std::string> &biomes) {
-  std::set<int8_t> matching;
-  nbt::NBT *sections = chunk_list(chunk, "sections", "Sections");
+// Blocks of a chunk, as a mask per section indexed like the block states: x + 16z + 256y
+using Blocks = std::map<int8_t, std::bitset<4096>>;
 
-  if (!sections || chunk["DataVersion"].get<int>() < SECTION_BIOMES)
+// The blocks of a chunk whose biome is one of the biomes, in the sections holding at least one
+Blocks matching_blocks(nbt::NBT &chunk, const std::set<std::string> &biomes) {
+  Blocks matching;
+  nbt::NBT *sections = chunk_list(chunk, "sections", "Sections");
+  const int version = chunk["DataVersion"].get<int>();
+
+  if (!sections || version < SECTION_BIOMES)
     return matching;
 
   for (const auto &raw : *sections) {
@@ -22,16 +25,40 @@ std::set<int8_t> matching_sections(nbt::NBT &chunk,
         !raw["biomes"].contains("palette"))
       continue;
 
+    // Only the sections listing one of the biomes are decoded
+    bool listed = false;
     for (const auto &biome : raw["biomes"]["palette"])
-      if (biomes.count(biome.get<std::string>()))
-        matching.insert(raw["Y"].get<int8_t>());
+      listed |= biomes.count(biome.get<std::string>()) > 0;
+
+    if (!listed)
+      continue;
+
+    const Section section(raw, version);
+    std::bitset<4096> blocks;
+
+    for (size_t index = 0; index < blocks.size(); index++)
+      blocks[index] =
+          biomes.count(section.biome_palette[section.biomes[index]]) > 0;
+
+    if (blocks.any())
+      matching[section.Y] = blocks;
   }
 
   return matching;
 }
 
-// Replace the biomes of the target sections by the source ones, in the format of the target
-bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const std::set<int8_t> &Ys) {
+// Index of a biome in a section's palette, added if missing
+uint8_t biome_index(Section &section, const std::string &biome) {
+  for (size_t i = 0; i < section.biome_palette.size(); i++)
+    if (section.biome_palette[i] == biome)
+      return i;
+
+  section.biome_palette.push_back(biome);
+  return section.biome_palette.size() - 1;
+}
+
+// Give the selected blocks of the target their biome in the source, in the format of the target
+bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const Blocks &selected) {
   const int source_version = from["DataVersion"].get<int>(),
             target_version = to["DataVersion"].get<int>();
   std::map<int8_t, const nbt::NBT *> source_sections;
@@ -44,15 +71,26 @@ bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const std::set<int8_t> &Ys) {
     if (!raw.contains("Y"))
       continue;
 
-    auto origin = source_sections.find(raw["Y"].get<int8_t>());
+    const int8_t Y = raw["Y"].get<int8_t>();
+    auto blocks = selected.find(Y);
+    auto origin = source_sections.find(Y);
 
-    if (origin == source_sections.end() || !Ys.count(origin->first))
+    if (blocks == selected.end() || origin == source_sections.end())
       continue;
 
     Section target(raw, target_version);
     const Section source(*origin->second, source_version);
-    target.biomes = source.biomes;
-    target.biome_palette = source.biome_palette;
+
+    // A section without biomes takes the ones of the source for its other blocks
+    if (target.biome_palette.empty()) {
+      target.biome_palette = source.biome_palette;
+      target.biomes = source.biomes;
+    }
+
+    for (size_t index = 0; index < blocks->second.size(); index++)
+      if (blocks->second[index])
+        target.biomes[index] =
+            biome_index(target, source.biome_palette[source.biomes[index]]);
 
     if (!target.to_nbt(raw, target_version))
       return false;
@@ -61,23 +99,22 @@ bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const std::set<int8_t> &Ys) {
   return true;
 }
 
-// Sections holding the biomes in each chunk of the source, read on demand; std::nullopt for the chunks missing or not fully generated
+// Blocks of the biomes in each chunk of the source, read on demand; std::nullopt for the chunks missing or not fully generated
 struct Index {
   Save &world;
   const std::set<std::string> &biomes;
-  std::map<ChunkCoordinates, std::optional<std::set<int8_t>>> cache;
+  std::map<ChunkCoordinates, std::optional<Blocks>> cache;
 
-  const std::optional<std::set<int8_t>> &
-  operator()(const ChunkCoordinates &pos) {
+  const std::optional<Blocks> &operator()(const ChunkCoordinates &pos) {
     auto query = cache.find(pos);
 
     if (query == cache.end()) {
       nbt::NBT chunk;
-      std::optional<std::set<int8_t>> matching;
+      std::optional<Blocks> matching;
 
       if (world.region(pos).get_chunk(pos, chunk) &&
           mcmap::Chunk::assert_chunk(chunk) == mcmap::Chunk::FULL)
-        matching = matching_sections(chunk, biomes);
+        matching = matching_blocks(chunk, biomes);
 
       query = cache.emplace(pos, std::move(matching)).first;
     }
@@ -86,9 +123,9 @@ struct Index {
   }
 };
 
-// Every section holding the biomes in the source
+// Every block of the biomes in the source
 void scan(const fs::path &directory, const std::set<std::string> &biomes,
-          std::map<ChunkCoordinates, std::set<int8_t>> &selected) {
+          std::map<ChunkCoordinates, Blocks> &selected) {
   for (const auto &file : fs::directory_iterator(directory)) {
     const std::string name = file.path().filename().string();
 
@@ -108,63 +145,97 @@ void scan(const fs::path &directory, const std::set<std::string> &biomes,
             mcmap::Chunk::assert_chunk(chunk) != mcmap::Chunk::FULL)
           continue;
 
-        std::set<int8_t> Ys = matching_sections(chunk, biomes);
-        if (!Ys.empty())
-          selected.emplace(pos, std::move(Ys));
+        Blocks blocks = matching_blocks(chunk, biomes);
+        if (!blocks.empty())
+          selected.emplace(pos, std::move(blocks));
       }
     }
   }
 }
 
-// The sections holding the biomes connected to the ones in the column at `start`, through their faces; returns false if the column holds none of the biomes
-bool flood(Index &index, const ChunkCoordinates &start,
-           std::map<ChunkCoordinates, std::set<int8_t>> &selected) {
-  const auto &column = index(start);
+// The blocks of the biomes connected through their faces to the ones in the column of blocks at X Z; returns false if the column holds none of the biomes
+bool flood(Index &index, const int32_t X, const int32_t Z,
+           std::map<ChunkCoordinates, Blocks> &selected) {
+  std::vector<std::array<int32_t, 3>> pending;
 
-  if (!column || column->empty())
+  // Select a block of the biomes if it is not yet, and keep it to look at its neighbours
+  const auto visit = [&](const int32_t x, const int32_t y, const int32_t z) {
+    const ChunkCoordinates pos = {x >> 4, z >> 4};
+    const auto &matching = index(pos);
+
+    if (!matching)
+      return;
+
+    const auto section = matching->find(int8_t(y >> 4));
+    const size_t block = (x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f);
+
+    if (section == matching->end() || !section->second[block])
+      return;
+
+    auto &blocks = selected[pos][section->first];
+
+    if (!blocks[block]) {
+      blocks.set(block);
+      pending.push_back({x, y, z});
+    }
+  };
+
+  const auto &column = index({X >> 4, Z >> 4});
+
+  if (!column)
     return false;
 
-  std::queue<std::pair<ChunkCoordinates, int8_t>> queue;
+  for (const auto &[Y, blocks] : *column)
+    for (int32_t y = Y << 4; y < (Y << 4) + 16; y++)
+      visit(X, y, Z);
 
-  for (const int8_t Y : *column) {
-    selected[start].insert(Y);
-    queue.push({start, Y});
-  }
+  if (pending.empty())
+    return false;
 
-  while (!queue.empty()) {
-    const auto [pos, Y] = queue.front();
-    queue.pop();
+  while (!pending.empty()) {
+    const auto [x, y, z] = pending.back();
+    pending.pop_back();
 
-    const std::pair<ChunkCoordinates, int8_t> neighbours[] = {
-        {{pos.x + 1, pos.z}, Y}, {{pos.x - 1, pos.z}, Y},
-        {{pos.x, pos.z + 1}, Y}, {{pos.x, pos.z - 1}, Y},
-        {pos, int8_t(Y + 1)},    {pos, int8_t(Y - 1)}};
-
-    for (const auto &[next, nextY] : neighbours) {
-      const auto &matching = index(next);
-
-      if (matching && matching->count(nextY) &&
-          selected[next].insert(nextY).second)
-        queue.push({next, nextY});
-    }
+    visit(x + 1, y, z);
+    visit(x - 1, y, z);
+    visit(x, y + 1, z);
+    visit(x, y - 1, z);
+    visit(x, y, z + 1);
+    visit(x, y, z - 1);
   }
 
   return true;
 }
 
-// The chunks missing from the source next to the selected ones, past which the biomes may go on; the ones the target is missing too are left out, as they would not be copied and the target generates them itself
+// Whether one of the blocks is on the side of their chunk facing dx dz
+bool on_side(const Blocks &blocks, const int32_t dx, const int32_t dz) {
+  for (const auto &[Y, mask] : blocks)
+    for (size_t index = 0; index < mask.size(); index++) {
+      const int32_t x = index & 0x0f, z = (index >> 4) & 0x0f;
+
+      if (mask[index] && ((dx > 0 && x == 15) || (dx < 0 && x == 0) ||
+                          (dz > 0 && z == 15) || (dz < 0 && z == 0)))
+        return true;
+    }
+
+  return false;
+}
+
+// The chunks missing from the source next to the selected blocks, past which the biomes may go on; the ones the target is missing too are left out, as they would not be copied and the target generates them itself
 std::set<ChunkCoordinates>
 ungenerated(Index &index, Save &destination,
-            const std::map<ChunkCoordinates, std::set<int8_t>> &selected) {
+            const std::map<ChunkCoordinates, Blocks> &selected) {
+  const std::pair<int32_t, int32_t> sides[] = {
+      {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
   std::set<ChunkCoordinates> missing;
 
-  for (const auto &[pos, Ys] : selected)
-    for (const ChunkCoordinates next : {ChunkCoordinates{pos.x + 1, pos.z},
-                                        ChunkCoordinates{pos.x - 1, pos.z},
-                                        ChunkCoordinates{pos.x, pos.z + 1},
-                                        ChunkCoordinates{pos.x, pos.z - 1}})
-      if (!index(next) && destination.chunk(next))
+  for (const auto &[pos, blocks] : selected)
+    for (const auto &[dx, dz] : sides) {
+      const ChunkCoordinates next = {pos.x + dx, pos.z + dz};
+
+      if (!index(next) && destination.chunk(next) && on_side(blocks, dx, dz))
         missing.insert(next);
+    }
 
   return missing;
 }
@@ -215,10 +286,10 @@ bool finish_upgrade(nbt::NBT &chunk) {
 // The selected chunks of the target the game has yet to upgrade to hold the biomes of the source per block: saved before 26.4, or upgraded but left with more to generate than their biomes
 std::set<ChunkCoordinates>
 outdated(Save &source, Save &destination,
-         const std::map<ChunkCoordinates, std::set<int8_t>> &selected) {
+         const std::map<ChunkCoordinates, Blocks> &selected) {
   std::set<ChunkCoordinates> chunks;
 
-  for (const auto &[pos, Ys] : selected) {
+  for (const auto &[pos, blocks] : selected) {
     if (nbt::NBT *to = destination.chunk(pos)) {
       if ((*to)["DataVersion"].get<int>() < BLOCK_BIOMES &&
           (*source.chunk(pos))["DataVersion"].get<int>() >= BLOCK_BIOMES)
@@ -276,11 +347,12 @@ void usage(const char *binary) {
   fmt::print(stderr,
              "Usage: {} [options] -biome NAME [-biome NAME ...] SOURCE TARGET "
              "[X Z]\n\n"
-             "Copy the sections (16x16x16 blocks) of the SOURCE world holding "
-             "one of the\nbiomes to the same position in the TARGET world, "
-             "which is modified in place:\nblocks, biomes, block entities and "
-             "ticks, but not entities. With a block position\nX Z, only copy the "
-             "area of the biomes found there, as far as its sections touch.\n"
+             "Copy the blocks of the SOURCE world whose biome is one of the "
+             "biomes to the same\nposition in the TARGET world, which is "
+             "modified in place: blocks, biomes, block\nentities and ticks, but "
+             "not entities. With a block position X Z, only copy the\nblocks of "
+             "the biomes connected through their faces to the ones in the "
+             "column of\nblocks at X Z.\n"
              "Nothing is copied if the biomes border chunks the SOURCE has not "
              "generated\nbut the TARGET has, or cover chunks of the TARGET the "
              "game has yet to upgrade\nto hold them.\n\n"
@@ -347,32 +419,39 @@ int main(int argc, char **argv) {
 
   Save source(source_dir), destination(target_dir);
 
-  // Find the sections without keeping the source chunks in memory: only the selected ones are loaded again below
-  std::map<ChunkCoordinates, std::set<int8_t>> selected;
+  // Find the blocks without keeping the source chunks in memory: only the selected ones are loaded again below
+  std::map<ChunkCoordinates, Blocks> selected;
   Index index{source, biomes, {}};
 
   if (targeted) {
     const int32_t X = atoi(positional[2].c_str()),
                   Z = atoi(positional[3].c_str());
-    if (!flood(index, {X >> 4, Z >> 4}, selected)) {
+    if (!flood(index, X, Z, selected)) {
       logger::error("None of the biomes found in the source at {} {}", X, Z);
       return 1;
     }
 
     int32_t minX = INT32_MAX, minZ = INT32_MAX, maxX = INT32_MIN,
             maxZ = INT32_MIN, minY = INT32_MAX, maxY = INT32_MIN;
-    for (const auto &[pos, Ys] : selected) {
-      minX = std::min(minX, pos.x);
-      maxX = std::max(maxX, pos.x);
-      minZ = std::min(minZ, pos.z);
-      maxZ = std::max(maxZ, pos.z);
-      minY = std::min<int32_t>(minY, *Ys.begin());
-      maxY = std::max<int32_t>(maxY, *Ys.rbegin());
-    }
+    for (const auto &[pos, sections] : selected)
+      for (const auto &[Y, blocks] : sections)
+        for (size_t index = 0; index < blocks.size(); index++) {
+          if (!blocks[index])
+            continue;
 
-    logger::info("Area from block {} {} {} to {} {} {}", minX << 4, minY << 4,
-                 minZ << 4, (maxX << 4) + 15, (maxY << 4) + 15,
-                 (maxZ << 4) + 15);
+          const int32_t x = (pos.x << 4) + (index & 0x0f),
+                        y = (Y << 4) + (index >> 8),
+                        z = (pos.z << 4) + ((index >> 4) & 0x0f);
+          minX = std::min(minX, x);
+          maxX = std::max(maxX, x);
+          minY = std::min(minY, y);
+          maxY = std::max(maxY, y);
+          minZ = std::min(minZ, z);
+          maxZ = std::max(maxZ, z);
+        }
+
+    logger::info("Area from block {} {} {} to {} {} {}", minX, minY, minZ,
+                 maxX, maxY, maxZ);
   } else
     scan(source_dir, biomes, selected);
 
@@ -401,7 +480,7 @@ int main(int argc, char **argv) {
 
   size_t finished = 0;
 
-  for (const auto &[pos, Ys] : selected) {
+  for (const auto &[pos, blocks] : selected) {
     nbt::NBT chunk;
 
     if (!destination.chunk(pos) &&
@@ -435,9 +514,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  size_t sections = 0, skipped = 0;
+  size_t copied = 0, skipped = 0;
 
-  for (const auto &[pos, Ys] : selected) {
+  for (const auto &[pos, sections] : selected) {
     nbt::NBT *to = destination.chunk(pos);
 
     if (!to) {
@@ -454,25 +533,35 @@ int main(int argc, char **argv) {
       continue;
     }
 
-    std::vector<BoundingBox> boxes;
-    for (const int8_t Y : Ys)
-      boxes.push_back({pos.x << 4, Y << 4, pos.z << 4, (pos.x << 4) + 15,
-                       (Y << 4) + 15, (pos.z << 4) + 15});
+    size_t count = 0;
+    for (const auto &[Y, blocks] : sections)
+      count += blocks.count();
 
-    logger::debug("Chunk {} {}: copying {} sections", pos.x, pos.z, Ys.size());
+    logger::debug("Chunk {} {}: copying {} blocks over {} sections", pos.x,
+                  pos.z, count, sections.size());
 
-    if (!copy_chunk(source, destination, pos, boxes))
+    const Selection chosen = [pos = pos, &sections = sections](
+                                 int32_t x, int32_t y, int32_t z) {
+      if ((x >> 4) != pos.x || (z >> 4) != pos.z)
+        return false;
+
+      const auto section = sections.find(int8_t(y >> 4));
+      return section != sections.end() &&
+             section->second[(x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f)];
+    };
+
+    if (!copy_chunk(source, destination, pos, chosen))
       return 1;
 
-    if (!copy_biomes(*source.chunk(pos), *to, Ys))
+    if (!copy_biomes(*source.chunk(pos), *to, sections))
       return 1;
 
-    sections += Ys.size();
+    copied += count;
   }
 
-  logger::info("{} sections over {} chunks to copy, {} chunks missing from "
-               "the target skipped",
-               sections, selected.size() - skipped, skipped);
+  logger::info("{} blocks over {} chunks to copy, {} chunks missing from the "
+               "target skipped",
+               copied, selected.size() - skipped, skipped);
 
   if (dry_run) {
     logger::info("Dry run: {} chunks would be written",
