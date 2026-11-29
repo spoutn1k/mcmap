@@ -99,6 +99,38 @@ bool copy_biomes(nbt::NBT &from, nbt::NBT &to, const Blocks &selected) {
   return true;
 }
 
+// Whether a block is water or lava flowing, as opposed to a source block, whose level is 0
+bool flowing(const BlockState &state) {
+  return (state.id == "minecraft:water" || state.id == "minecraft:lava") &&
+         state.property("level", "0") != "0";
+}
+
+// The selected blocks of a source chunk, without the water and lava flowing
+Blocks without_flows(nbt::NBT &chunk, const Blocks &selected) {
+  Blocks kept = selected;
+  const int version = chunk["DataVersion"].get<int>();
+
+  for (const auto &raw : *chunk_list(chunk, "sections", "Sections")) {
+    if (!raw.contains("Y"))
+      continue;
+
+    auto blocks = kept.find(raw["Y"].get<int8_t>());
+    if (blocks == kept.end())
+      continue;
+
+    const Section section(raw, version);
+    if (section.palette.empty())
+      continue;
+
+    for (size_t index = 0; index < blocks->second.size(); index++)
+      if (blocks->second[index] &&
+          flowing(section.palette[section.blocks[index]]))
+        blocks->second.reset(index);
+  }
+
+  return kept;
+}
+
 // Blocks of the biomes in each chunk of the source, read on demand; std::nullopt for the chunks missing or not fully generated
 struct Index {
   Save &world;
@@ -533,20 +565,23 @@ int main(int argc, char **argv) {
       continue;
     }
 
+    // Flowing water and lava are left out of the blocks, the target keeping its own there, but not out of the biomes
+    const Blocks kept = without_flows(*source.chunk(pos), sections);
+
     size_t count = 0;
-    for (const auto &[Y, blocks] : sections)
+    for (const auto &[Y, blocks] : kept)
       count += blocks.count();
 
     logger::debug("Chunk {} {}: copying {} blocks over {} sections", pos.x,
                   pos.z, count, sections.size());
 
-    const Selection chosen = [pos = pos, &sections = sections](
-                                 int32_t x, int32_t y, int32_t z) {
+    const Selection chosen = [pos = pos, &kept](int32_t x, int32_t y,
+                                                int32_t z) {
       if ((x >> 4) != pos.x || (z >> 4) != pos.z)
         return false;
 
-      const auto section = sections.find(int8_t(y >> 4));
-      return section != sections.end() &&
+      const auto section = kept.find(int8_t(y >> 4));
+      return section != kept.end() &&
              section->second[(x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f)];
     };
 
