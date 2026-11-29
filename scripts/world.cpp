@@ -31,15 +31,14 @@ bool inside(const std::vector<BoundingBox> &boxes, int32_t x, int32_t y,
   return false;
 }
 
-void transfer(nbt::NBT *source, nbt::NBT *target,
-              const std::vector<BoundingBox> &boxes) {
+void transfer(nbt::NBT *source, nbt::NBT *target, const Selection &selected) {
   if (!source || !target)
     return;
 
   replace(source, target, [&](const nbt::NBT &entry) {
     return entry.contains("x") && entry.contains("y") && entry.contains("z") &&
-           inside(boxes, entry["x"].get<int32_t>(), entry["y"].get<int32_t>(),
-                  entry["z"].get<int32_t>());
+           selected(entry["x"].get<int32_t>(), entry["y"].get<int32_t>(),
+                    entry["z"].get<int32_t>());
   });
 }
 
@@ -104,6 +103,14 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
 
 bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                 const std::vector<BoundingBox> &boxes) {
+  return copy_chunk(source, destination, pos,
+                    [&boxes](int32_t x, int32_t y, int32_t z) {
+                      return inside(boxes, x, y, z);
+                    });
+}
+
+bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
+                const Selection &selected) {
   nbt::NBT *from = source.chunk(pos), *to = destination.chunk(pos);
 
   const int source_version = (*from)["DataVersion"].get<int>();
@@ -129,17 +136,31 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
   auto *target_list = to_sections->get<nbt::NBT::tag_list_t *>();
   std::set<int8_t> created;
 
+  // Coordinates of a block of the section at Y, given its index in the section
+  const auto block = [&pos](const int8_t Y, const uint16_t index) {
+    return std::array<int32_t, 3>{(pos.x << 4) + (index & 0x0f),
+                                  (Y << 4) + (index >> 8),
+                                  (pos.z << 4) + ((index >> 4) & 0x0f)};
+  };
+
+  // Whether one of the blocks of the section at Y is selected
+  const auto touched = [&](const int8_t Y) {
+    for (uint16_t index = 0; index < 4096; index++) {
+      const auto [x, y, z] = block(Y, index);
+      if (selected(x, y, z))
+        return true;
+    }
+
+    return false;
+  };
+
   // Sections absent from older chunks are filled with air, with the biomes of the source
   for (const auto &[Y, raw] : source_sections) {
     bool present = false;
     for (const auto &section : *target_list)
       present |= section.contains("Y") && section["Y"].get<int8_t>() == Y;
 
-    if (present || !std::any_of(boxes.begin(), boxes.end(),
-                                [Y = Y](const BoundingBox &box) {
-                                  return box.overlaps_height(Y << 4,
-                                                             (Y << 4) + 15);
-                                }))
+    if (present || !touched(Y))
       continue;
 
     nbt::NBT section(nbt::NBT::tag_compound_t(), "");
@@ -172,11 +193,9 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
       Section origin(*source_raw->second, source_version);
 
       for (uint16_t index = 0; index < 4096; index++) {
-        const int32_t x = (pos.x << 4) + (index & 0x0f),
-                      z = (pos.z << 4) + ((index >> 4) & 0x0f),
-                      y = (Y << 4) + (index >> 8);
+        const auto [x, y, z] = block(Y, index);
 
-        if (!inside(boxes, x, y, z) || origin.palette.empty())
+        if (!selected(x, y, z) || origin.palette.empty())
           continue;
 
         target.blocks[index] =
@@ -190,11 +209,11 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
   }
 
   transfer(chunk_list(*from, "block_entities", "TileEntities"),
-           chunk_list(*to, "block_entities", "TileEntities"), boxes);
+           chunk_list(*to, "block_entities", "TileEntities"), selected);
   transfer(chunk_list(*from, "block_ticks", "TileTicks"),
-           chunk_list(*to, "block_ticks", "TileTicks"), boxes);
+           chunk_list(*to, "block_ticks", "TileTicks"), selected);
   transfer(chunk_list(*from, "fluid_ticks", "LiquidTicks"),
-           chunk_list(*to, "fluid_ticks", "LiquidTicks"), boxes);
+           chunk_list(*to, "fluid_ticks", "LiquidTicks"), selected);
 
   // Have the game recompute the light and heightmaps of the chunk
   mcmap::Chunk::level(*to)["isLightOn"] = nbt::NBT(int8_t(0), "isLightOn");
