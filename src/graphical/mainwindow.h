@@ -47,6 +47,8 @@ private:
   QMainWindow *mapWindow = nullptr;
   TopDownView *map = nullptr;
   void loadMap();
+  // Show the area of the box coordinates as selected on the map, if complete
+  void showSelection();
 
   std::shared_ptr<spdlog::logger> logger = nullptr;
   void closeEvent(QCloseEvent *);

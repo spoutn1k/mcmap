@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QThread>
 #include <QWidget>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -11,7 +12,7 @@
 class QAction;
 class QMenu;
 
-// A top-down map of terrain with north on top, to pan and zoom with a mouse or a trackpad, with the chunk and region grids, the boxes of the pieces of the structures of the kinds shown, the X and Z axes, and the block, biome and structures under the cursor drawn over it; it draws its map in the background itself, for embedding it to only take a call to load, and its layers are shown or hidden by its actions, for the window holding it to put them in a menu
+// A top-down map of terrain with north on top, to pan and zoom with a mouse or a trackpad and to select an area on by dragging with Shift held, with the chunk and region grids, the boxes of the pieces of the structures of the kinds shown, the X and Z axes, the area selected, and the block, biome and structures under the cursor drawn over it; it draws its map in the background itself, for embedding it to only take a call to load, and its layers are shown or hidden by its actions, for the window holding it to put them in a menu
 class TopDownView : public QWidget {
   Q_OBJECT
 
@@ -23,6 +24,12 @@ public:
   void load(const fs::path &regionDir, const World::Coordinates &);
   // Zoom and center the view for the area to fill it
   void frame(const World::Coordinates &);
+  // Show an area as selected, without emitting selected; an undefined area clears the selection
+  void setSelection(const World::Coordinates &);
+
+signals:
+  // Emitted once an area is dragged on the map, with the blocks it holds
+  void selected(const World::Coordinates &);
 
 protected:
   bool event(QEvent *) override;
@@ -51,6 +58,10 @@ private:
   // The position of the cursor, unset out of the view, and its last one while dragging the view
   std::optional<QPointF> cursor, drag;
 
+  // The blocks selected, undefined for none, and the block the selection is dragged from while dragging it
+  World::Coordinates selection;
+  std::optional<QPoint> anchor;
+
   // The map being drawn and its progress in regions; maps of earlier calls to load are dropped
   QThread *loading = nullptr;
   int regionsDone = 0, regionsTotal = 0;
@@ -64,6 +75,11 @@ private:
 
   QPointF toScreen(const QPointF &block) const { return offset + block * zoom; }
   QPointF toBlock(const QPointF &screen) const { return (screen - offset) / zoom; }
+  // The block under a point of the screen
+  QPoint blockAt(const QPointF &screen) const {
+    const QPointF block = toBlock(screen);
+    return QPoint(std::floor(block.x()), std::floor(block.y()));
+  }
 
   // Zoom by a factor, keeping the block under the anchor in place
   void zoomAt(const QPointF &anchor, double factor);
@@ -75,6 +91,8 @@ private:
   bool structuresShown() const;
   // Draw the boxes of the pieces of the structures of the regions drawn, seen from above, fading them in as chunks get wider on screen
   void drawStructures(QPainter &) const;
+  // Draw the outline of the blocks selected
+  void drawSelection(QPainter &) const;
   // Draw the progress of the map and the block under the cursor in the bottom left corner
   void drawReadout(QPainter &) const;
   // The biome of a block, from the map of its region; empty out of the regions drawn or where they were left empty
