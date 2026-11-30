@@ -83,6 +83,18 @@ static QImage pixels(const mcmap::TopDownMap &map) {
   return image;
 }
 
+// The columns of blocks between two opposite corners, both included; the Y bounds are left undefined
+static World::Coordinates columns(const QPoint &a, const QPoint &b) {
+  World::Coordinates area;
+
+  area.minX = std::min(a.x(), b.x());
+  area.maxX = std::max(a.x(), b.x());
+  area.minZ = std::min(a.y(), b.y());
+  area.maxZ = std::max(a.y(), b.y());
+
+  return area;
+}
+
 TopDownView::TopDownView(QWidget *parent) : QWidget(parent) {
   // The block under the cursor is shown when hovering, not only when dragging
   setMouseTracking(true);
@@ -171,6 +183,11 @@ void TopDownView::frame(const World::Coordinates &area) {
   update();
 }
 
+void TopDownView::setSelection(const World::Coordinates &area) {
+  selection = area;
+  update();
+}
+
 void TopDownView::zoomAt(const QPointF &anchor, double factor) {
   const double next = std::clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
 
@@ -206,11 +223,22 @@ void TopDownView::mousePressEvent(QMouseEvent *event) {
   if (event->button() != Qt::LeftButton)
     return;
 
+  // Dragging with Shift held selects the blocks dragged over, starting with the one pressed
+  if (event->modifiers() & Qt::ShiftModifier) {
+    anchor = blockAt(event->position());
+    selection = columns(*anchor, *anchor);
+    update();
+    return;
+  }
+
   drag = event->position();
   setCursor(Qt::ClosedHandCursor);
 }
 
 void TopDownView::mouseMoveEvent(QMouseEvent *event) {
+  if (anchor)
+    selection = columns(*anchor, blockAt(event->position()));
+
   if (drag) {
     offset += event->position() - *drag;
     drag = event->position();
@@ -223,6 +251,12 @@ void TopDownView::mouseMoveEvent(QMouseEvent *event) {
 void TopDownView::mouseReleaseEvent(QMouseEvent *event) {
   if (event->button() != Qt::LeftButton)
     return;
+
+  if (anchor) {
+    anchor.reset();
+    emit selected(selection);
+    return;
+  }
 
   drag.reset();
   setCursor(Qt::CrossCursor);
@@ -271,6 +305,7 @@ void TopDownView::paintEvent(QPaintEvent *) {
     painter.drawLine(QLineF(0, std::round(offset.y()), width(),
                             std::round(offset.y())));
 
+  drawSelection(painter);
   drawReadout(painter);
 }
 
@@ -363,6 +398,26 @@ void TopDownView::drawStructures(QPainter &painter) const {
   painter.setOpacity(1);
 }
 
+void TopDownView::drawSelection(QPainter &painter) const {
+  if (selection.isUndefined())
+    return;
+
+  // Cropped to just past the view, as the selection can be far wider than the screen once zoomed in
+  const QRectF target =
+      QRectF(toScreen(QPointF(selection.minX, selection.minZ)),
+             toScreen(QPointF(double(selection.maxX) + 1,
+                              double(selection.maxZ) + 1)))
+          .intersected(QRectF(rect()).adjusted(-1, -1, 1, 1));
+
+  if (target.isEmpty())
+    return;
+
+  painter.setPen(Qt::white);
+  painter.setBrush(QColor(255, 255, 255, 40));
+  painter.drawRect(target);
+  painter.setBrush(Qt::NoBrush);
+}
+
 void TopDownView::drawReadout(QPainter &painter) const {
   QStringList lines;
 
@@ -370,8 +425,8 @@ void TopDownView::drawReadout(QPainter &painter) const {
     lines << QString("Drawing regions %1/%2").arg(regionsDone).arg(regionsTotal);
 
   if (cursor) {
-    const QPointF block = toBlock(*cursor);
-    const int32_t x = std::floor(block.x()), z = std::floor(block.y());
+    const QPoint block = blockAt(*cursor);
+    const int32_t x = block.x(), z = block.y();
 
     lines << QString("X %1  Z %2  %3").arg(x).arg(z).arg(biomeAt(x, z));
 

@@ -365,18 +365,22 @@ auto y_bounds_str = []() {
 
 void MainWindow::on_boxMinX_textEdited(const QString &text) {
   check_value(this, ui->boxMinX, text, in_bounds_x, x_bounds_str());
+  showSelection();
 }
 
 void MainWindow::on_boxMaxX_textEdited(const QString &text) {
   check_value(this, ui->boxMaxX, text, in_bounds_x, x_bounds_str());
+  showSelection();
 }
 
 void MainWindow::on_boxMinZ_textEdited(const QString &text) {
   check_value(this, ui->boxMinZ, text, in_bounds_z, z_bounds_str());
+  showSelection();
 }
 
 void MainWindow::on_boxMaxZ_textEdited(const QString &text) {
   check_value(this, ui->boxMaxZ, text, in_bounds_z, z_bounds_str());
+  showSelection();
 }
 
 void MainWindow::on_boxMinY_textEdited(const QString &text) {
@@ -658,6 +662,21 @@ void MainWindow::on_actionShowMap_triggered() {
     QMenuBar *menus = mapWindow->menuBar();
     menus->setNativeMenuBar(false);
     menus->addMenu("Layers")->addActions(map->actions());
+
+    // An area selected on the map becomes the box coordinates, checked as if typed in
+    connect(map, &TopDownView::selected, this,
+            [this](const World::Coordinates &area) {
+              ui->coordinatesSelect->setCurrentWidget(ui->boxCoordinates);
+              ui->boxMinX->setText(QString::number(area.minX));
+              ui->boxMaxX->setText(QString::number(area.maxX));
+              ui->boxMinZ->setText(QString::number(area.minZ));
+              ui->boxMaxZ->setText(QString::number(area.maxZ));
+
+              on_boxMinX_textEdited(ui->boxMinX->text());
+              on_boxMaxX_textEdited(ui->boxMaxX->text());
+              on_boxMinZ_textEdited(ui->boxMinZ->text());
+              on_boxMaxZ_textEdited(ui->boxMaxZ->text());
+            });
   }
 
   // The terrain may have changed while the map was hidden; shown first for the dimension to be framed in the window's actual size
@@ -675,6 +694,27 @@ void MainWindow::loadMap() {
       fmt::format("{} - {}", options.save.name, options.dim.to_string())
           .c_str());
   map->load(options.regionDir(), current_dim_bounds);
+  showSelection();
+}
+
+void MainWindow::showSelection() {
+  if (!map)
+    return;
+
+  World::Coordinates area;
+  bool valid[4];
+
+  area.minX = ui->boxMinX->text().toInt(&valid[0]);
+  area.maxX = ui->boxMaxX->text().toInt(&valid[1]);
+  area.minZ = ui->boxMinZ->text().toInt(&valid[2]);
+  area.maxZ = ui->boxMaxZ->text().toInt(&valid[3]);
+
+  // Coordinates being typed in may not make an area yet
+  if (!(valid[0] && valid[1] && valid[2] && valid[3]) ||
+      area.minX > area.maxX || area.minZ > area.maxZ)
+    area.setUndefined();
+
+  map->setSelection(area);
 }
 
 void MainWindow::on_actionDumpColors_triggered() {
