@@ -6,6 +6,7 @@ This directory contains various scripts to use when debugging and compiling `mcm
 - `nbt2json` takes a NBT file (as found in `level.dat`) and pastes its output as json;
 - `regionReader` reads a region file (`.mca` files) and prints all the chunks present in it;
 - `extractChunk` extracts a chunk from a given region file;
+- `findBlock` lists the coordinates of a block type within a radius of a player;
 
 To print a chunk as json, you can pipe those scripts together:
 ```

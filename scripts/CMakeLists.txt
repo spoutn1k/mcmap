@@ -11,3 +11,6 @@ IF(NOT WIN32)
     ADD_EXECUTABLE(extractChunk extractChunk.cpp)
     ADD_EXECUTABLE(chunkPos chunkPos.cpp)
 ENDIF()
+
+ADD_EXECUTABLE(findBlock findBlock.cpp)
+TARGET_LINK_LIBRARIES(findBlock mcmap_core)
