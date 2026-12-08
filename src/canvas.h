@@ -208,7 +208,7 @@ struct Canvas {
     return *this;
   }
 
-  ~Canvas() { drawing.destroy(type); }
+  virtual ~Canvas() { drawing.destroy(type); }
 };
 
 struct ImageCanvas : Canvas {

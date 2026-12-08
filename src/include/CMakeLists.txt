@@ -1,5 +1,5 @@
 GET_FILE (
-    https://github.com/nlohmann/json/releases/download/v3.9.1/json.hpp
+    https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
     ${CMAKE_SOURCE_DIR}/src/include/json.hpp
-    MD5=5eabadfb8cf8fe1bf0811535c65f027f
+    MD5=57678c38c69af31d32a6ae56a9cf9548
 )

@@ -11,7 +11,7 @@ jobs:
           - 'scripts'
           - 'tests'
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
     - name: Run clang-format
       uses: jidicula/clang-format-action@v4.5.0
       with:

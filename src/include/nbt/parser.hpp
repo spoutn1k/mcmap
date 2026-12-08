@@ -18,7 +18,7 @@ namespace fs = std::filesystem;
 
 namespace nbt {
 
-static bool format_check(io::ByteStreamReader &b) {
+inline bool format_check(io::ByteStreamReader &b) {
   // Check the byte stream begins with a non-end tag and contains a valid
   // UTF-8 name
   uint8_t buffer[MAXELEMENTSIZE];
@@ -55,7 +55,7 @@ static bool format_check(io::ByteStreamReader &b) {
   return true;
 }
 
-static bool matryoshka(io::ByteStreamReader &b, NBT &destination) {
+inline bool matryoshka(io::ByteStreamReader &b, NBT &destination) {
   bool error = false;
 
   uint8_t buffer[MAXELEMENTSIZE];

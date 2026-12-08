@@ -28,6 +28,6 @@ contents:
 overrides:
   deb:
     depends:
-      - libpng16-16
+      - libpng16-16t64
       - libgomp1
-      - qtbase5-dev
+      - libqt6widgets6
