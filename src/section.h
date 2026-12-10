@@ -3,6 +3,7 @@
 #include "./colors.h"
 #include "./diagnostics.h"
 #include <2DCoordinates.hpp>
+#include <functional>
 #include <nbt/nbt.hpp>
 
 struct Section {
@@ -14,6 +15,8 @@ struct Section {
   using light_array = std::array<uint8_t, 2048>;
   // Since 1.18, biomes are stored as an index in the biome palette, per block like the block states; saves before 26.4 hold them per cell of 4x4x4 blocks, spread over the blocks of each cell
   using biome_array = std::array<uint8_t, 4096>;
+  // Given the biome palette of a section once read, whether to decode the biome of each block
+  using biome_filter = std::function<bool(const std::vector<std::string> &)>;
 
   // The vertical index of the section
   int8_t Y;
@@ -32,6 +35,8 @@ struct Section {
 
   Section();
   Section(const nbt::NBT &, const int, const Coordinates = {0, 0});
+  // Read the biomes of a raw section alone, leaving its blocks as air; the biome of each block is only decoded if the filter accepts the palette, every block holding the first biome of the palette otherwise
+  Section(const nbt::NBT &, const int, const biome_filter &);
   Section(Section &&other) { *this = std::move(other); }
 
   Section &operator=(Section &&other) {
@@ -83,4 +88,7 @@ struct Section {
   }
 
   void loadPalette(const Colors::Palette &, Diagnostics::Report * = nullptr);
+
+private:
+  void readBiomes(const nbt::NBT &, const int, const biome_filter &);
 };

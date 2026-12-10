@@ -146,7 +146,10 @@ void Chunk::read_structure_starts(const nbt::NBT &chunk,
     starts_it->second(chunk, structures);
 }
 
-bool Chunk::read_top_biomes(const nbt::NBT &chunk, section_t &top) {
+bool Chunk::read_biomes(const nbt::NBT &chunk, section_array_t &sections,
+                        const Section::biome_filter &decode) {
+  sections.clear();
+
   if (chunk.is_end() || !chunk.contains("DataVersion"))
     return false;
 
@@ -156,19 +159,17 @@ bool Chunk::read_top_biomes(const nbt::NBT &chunk, section_t &top) {
   if (sections_it == versions::sections.end())
     return false;
 
-  const nbt::NBT sections = sections_it->second(chunk);
+  const nbt::NBT raw = sections_it->second(chunk);
 
   // Sections are sorted from the bottom up, and the topmost ones can hold only light
-  for (size_t i = sections.size(); i > 0; i--) {
-    Section section(sections[i - 1], version);
+  for (size_t i = raw.size(); i > 0; i--) {
+    Section section(raw[i - 1], version, decode);
 
-    if (!section.biome_palette.empty()) {
-      top = std::move(section);
-      return true;
-    }
+    if (!section.biome_palette.empty())
+      sections.push_back(std::move(section));
   }
 
-  return false;
+  return !sections.empty();
 }
 
 } // namespace mcmap

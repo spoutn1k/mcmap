@@ -5,6 +5,7 @@
 #include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSignalBlocker>
 #include <QWheelEvent>
 #include <cmath>
 #include <mutex>
@@ -23,10 +24,11 @@ class TopDownLoader : public QThread {
 public:
   const fs::path regionDir;
   const World::Coordinates area;
+  const std::set<std::string> wanted;
 
   TopDownLoader(const fs::path &regionDir, const World::Coordinates &area,
-                QObject *parent)
-      : QThread(parent), regionDir(regionDir), area(area) {
+                const std::set<std::string> &wanted, QObject *parent)
+      : QThread(parent), regionDir(regionDir), area(area), wanted(wanted) {
     // Chunk loading uses large stack buffers; secondary threads only get 512K of stack on macOS, so match the 8M of the main thread
     setStackSize(8 * 1024 * 1024);
   }
@@ -38,11 +40,13 @@ public:
   }
 
   void run() override {
+    // Drawing stops once interrupted, as the map is no longer wanted
     mcmap::topdown_regions(
-        regionDir, area,
+        regionDir, area, wanted,
         [this](mcmap::TopDownMap &&map) {
           std::lock_guard<std::mutex> lock(mutex);
           drawn.push_back(std::move(map));
+          return !isInterruptionRequested();
         },
         [this](int done, int total, Progress::Action) {
           emit progress(done, total);
@@ -66,8 +70,12 @@ static QImage pixels(const mcmap::TopDownMap &map) {
 
   for (const auto &biome : map.biomes) {
     const Colors::Color color = mcmap::biomeColor(biome);
-    colors.push_back(
-        qPremultiply(qRgba(color.R, color.G, color.B, color.ALPHA)));
+    // While looking for biomes, the cells where none was found show the biome at the top faintly
+    const int alpha = map.wanted.empty() || map.wanted.count(biome)
+                          ? color.ALPHA
+                          : color.ALPHA / 4;
+
+    colors.push_back(qPremultiply(qRgba(color.R, color.G, color.B, alpha)));
   }
 
   const size_t width = map.width(), height = map.height();
@@ -95,6 +103,14 @@ static World::Coordinates columns(const QPoint &a, const QPoint &b) {
   return area;
 }
 
+// List an action in a menu with the ones of a map of them by id, before the first one following it or last
+static void insertSorted(QMenu *menu, std::map<std::string, QAction *> &actions,
+                         const std::string &id, QAction *action) {
+  const auto next = actions.upper_bound(id);
+  menu->insertAction(next == actions.end() ? nullptr : next->second, action);
+  actions[id] = action;
+}
+
 TopDownView::TopDownView(QWidget *parent) : QWidget(parent) {
   // The block under the cursor is shown when hovering, not only when dragging
   setMouseTracking(true);
@@ -114,17 +130,65 @@ TopDownView::TopDownView(QWidget *parent) : QWidget(parent) {
   structuresMenu->addAction("Hide all", this, [checkAll] { checkAll(false); });
   structuresMenu->addSeparator();
   addAction(structuresMenu->menuAction());
+
+  // The biomes to look for are listed below the item clearing them, as they are met; the map is drawn again once, not for each biome unchecked
+  biomesMenu = new QMenu("Biomes", this);
+
+  biomesMenu->addAction("Clear", this, [this] {
+    if (wantedBiomes.empty())
+      return;
+
+    wantedBiomes.clear();
+
+    for (const auto &kind : biomeKinds) {
+      const QSignalBlocker blocker(kind.second);
+      kind.second->setChecked(false);
+    }
+
+    scan();
+  });
+
+  biomesMenu->addSeparator();
+  addAction(biomesMenu->menuAction());
 }
 
 TopDownView::~TopDownView() {
-  // Loaders cannot be stopped, and Qt aborts when deleting them with the view while they run, so wait for them
-  for (QThread *loader : findChildren<QThread *>(Qt::FindDirectChildrenOnly))
+  // Qt aborts when deleting loaders with the view while they run, so stop them and wait for the regions they are drawing
+  for (QThread *loader : findChildren<QThread *>(Qt::FindDirectChildrenOnly)) {
+    loader->requestInterruption();
     loader->wait();
+  }
 }
 
 void TopDownView::load(const fs::path &regionDir,
                        const World::Coordinates &area) {
-  auto *loader = new TopDownLoader(regionDir, area, this);
+  loadedDir = regionDir;
+  loadedArea = area;
+
+  // The regions shown are of other terrain, possibly another save, which may not hold the same kinds of structures nor the same biomes
+  tiles.clear();
+
+  for (const auto &kind : structureKinds)
+    delete kind.second;
+
+  structureKinds.clear();
+
+  for (const auto &kind : biomeKinds)
+    delete kind.second;
+
+  biomeKinds.clear();
+
+  // The biomes looked for stay listed, to stop looking for them in terrain not holding them
+  for (const std::string &biome : wantedBiomes)
+    addBiome(biome);
+
+  frame(area);
+  scan();
+}
+
+void TopDownView::scan() {
+  auto *loader =
+      new TopDownLoader(loadedDir, loadedArea, wantedBiomes, this);
 
   connect(loader, &TopDownLoader::progress, this,
           [this, loader](int done, int total) {
@@ -138,6 +202,9 @@ void TopDownView::load(const fs::path &regionDir,
 
               for (const mcmap::Structure &structure : map.structures)
                 addStructureKind(structure.id);
+
+              for (const std::string &biome : map.biomes)
+                addBiome(biome);
 
               tiles[region] = {std::move(map), std::move(image)};
             }
@@ -156,16 +223,11 @@ void TopDownView::load(const fs::path &regionDir,
     loader->deleteLater();
   });
 
-  // The regions shown are of other terrain, possibly another save, which may not hold the same kinds of structures
-  tiles.clear();
+  if (loading)
+    loading->requestInterruption();
 
-  for (const auto &kind : structureKinds)
-    delete kind.second;
-
-  structureKinds.clear();
   loading = loader;
   regionsDone = regionsTotal = 0;
-  frame(area);
   loader->start();
 }
 
@@ -350,11 +412,28 @@ void TopDownView::addStructureKind(const std::string &id) {
     update();
   });
 
-  // Listed before the first kind following it, or last
-  const auto next = structureKinds.upper_bound(id);
-  structuresMenu->insertAction(
-      next == structureKinds.end() ? nullptr : next->second, action);
-  structureKinds[id] = action;
+  insertSorted(structuresMenu, structureKinds, id, action);
+}
+
+void TopDownView::addBiome(const std::string &id) {
+  if (biomeKinds.count(id))
+    return;
+
+  auto *action = new QAction(QString::fromStdString(id), biomesMenu);
+  action->setCheckable(true);
+  action->setChecked(wantedBiomes.count(id));
+
+  // Only the topmost biomes are kept when drawing, so the map is drawn again to look for others
+  connect(action, &QAction::toggled, this, [this, id](bool checked) {
+    if (checked)
+      wantedBiomes.insert(id);
+    else
+      wantedBiomes.erase(id);
+
+    scan();
+  });
+
+  insertSorted(biomesMenu, biomeKinds, id, action);
 }
 
 bool TopDownView::structuresShown() const { return zoom >= STRUCTURE_ZOOM; }
@@ -428,7 +507,15 @@ void TopDownView::drawReadout(QPainter &painter) const {
     const QPoint block = blockAt(*cursor);
     const int32_t x = block.x(), z = block.y();
 
-    lines << QString("X %1  Z %2  %3").arg(x).arg(z).arg(biomeAt(x, z));
+    // The Y of a biome looked for is shown where it was found, for the coordinates to read in order
+    if (const std::optional<int16_t> y = foundAt(x, z))
+      lines << QString("X %1  Y %2  Z %3  %4")
+                   .arg(x)
+                   .arg(*y)
+                   .arg(z)
+                   .arg(biomeAt(x, z));
+    else
+      lines << QString("X %1  Z %2  %3").arg(x).arg(z).arg(biomeAt(x, z));
 
     // Structures under the cursor are listed only while they are shown
     if (structuresShown())
@@ -458,6 +545,12 @@ QString TopDownView::biomeAt(int32_t x, int32_t z) const {
   return tile == tiles.end()
              ? QString()
              : QString::fromStdString(tile->second.map.biome(x, z));
+}
+
+std::optional<int16_t> TopDownView::foundAt(int32_t x, int32_t z) const {
+  const auto tile = tiles.find({REGION(CHUNK(x)), REGION(CHUNK(z))});
+
+  return tile == tiles.end() ? std::nullopt : tile->second.map.found(x, z);
 }
 
 QStringList TopDownView::structuresAt(int32_t x, int32_t z) const {

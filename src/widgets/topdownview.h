@@ -12,7 +12,7 @@
 class QAction;
 class QMenu;
 
-// A top-down map of terrain with north on top, to pan and zoom with a mouse or a trackpad and to select an area on by dragging with Shift held, with the chunk and region grids, the boxes of the pieces of the structures of the kinds shown, the X and Z axes, the area selected, and the block, biome and structures under the cursor drawn over it; it draws its map in the background itself, for embedding it to only take a call to load, and its layers are shown or hidden by its actions, for the window holding it to put them in a menu
+// A top-down map of terrain with north on top, to pan and zoom with a mouse or a trackpad and to select an area on by dragging with Shift held, with the chunk and region grids, the boxes of the pieces of the structures of the kinds shown, the X and Z axes, the area selected, and the block, biome and structures under the cursor drawn over it; it draws its map in the background itself, for embedding it to only take a call to load, and its layers and the biomes it looks for below the top are picked with the menus of its actions, for the window holding it to put them in its menu bar
 class TopDownView : public QWidget {
   Q_OBJECT
 
@@ -62,7 +62,11 @@ private:
   World::Coordinates selection;
   std::optional<QPoint> anchor;
 
-  // The map being drawn and its progress in regions; maps of earlier calls to load are dropped
+  // The region folder and the area of the last call to load, drawn again when the biomes looked for change
+  fs::path loadedDir;
+  World::Coordinates loadedArea;
+
+  // The map being drawn and its progress in regions; maps drawn earlier are stopped and dropped
   QThread *loading = nullptr;
   int regionsDone = 0, regionsTotal = 0;
 
@@ -73,6 +77,13 @@ private:
   // The ids of the kinds of structures hidden, still hidden in the maps of later calls to load
   std::set<std::string> hiddenStructures;
 
+  // The menu picking the biomes to look for below the top, with an action per biome met at any height in the regions drawn, none checked by default
+  QMenu *biomesMenu;
+  // The action of each biome met in the regions drawn and of each biome looked for, by id
+  std::map<std::string, QAction *> biomeKinds;
+  // The ids of the biomes looked for, still looked for in the maps of later calls to load
+  std::set<std::string> wantedBiomes;
+
   QPointF toScreen(const QPointF &block) const { return offset + block * zoom; }
   QPointF toBlock(const QPointF &screen) const { return (screen - offset) / zoom; }
   // The block under a point of the screen
@@ -81,12 +92,16 @@ private:
     return QPoint(std::floor(block.x()), std::floor(block.y()));
   }
 
+  // Draw the map of the last call to load in the background, looking for the biomes wanted; the regions drawn before stay shown until drawn again
+  void scan();
   // Zoom by a factor, keeping the block under the anchor in place
   void zoomAt(const QPointF &anchor, double factor);
   // Draw lines every step blocks, fading them in as they get further apart on screen
   void drawGrid(QPainter &, int step, QColor) const;
   // List a kind of structure in the menu, sorted by id, the first time it is met
   void addStructureKind(const std::string &id);
+  // List a biome in the menu, sorted by id, the first time it is met
+  void addBiome(const std::string &id);
   // Whether the structures are shown, once zoomed in enough
   bool structuresShown() const;
   // Draw the boxes of the pieces of the structures of the regions drawn, seen from above, fading them in as chunks get wider on screen
@@ -97,6 +112,8 @@ private:
   void drawReadout(QPainter &) const;
   // The biome of a block, from the map of its region; empty out of the regions drawn or where they were left empty
   QString biomeAt(int32_t x, int32_t z) const;
+  // The Y the biome of a block was found at, from the map of its region, when it is one of the biomes the region was drawn looking for
+  std::optional<int16_t> foundAt(int32_t x, int32_t z) const;
   // The ids of the structures of the kinds shown with pieces holding blocks of a column, from the maps of all the regions drawn as pieces reach out of their region
   QStringList structuresAt(int32_t x, int32_t z) const;
 };

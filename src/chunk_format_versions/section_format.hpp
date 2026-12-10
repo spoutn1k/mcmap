@@ -26,11 +26,11 @@ void catchall(Section *, const nbt::NBT &);
 } // namespace init_versions
 
 namespace biomes_versions {
-void v2836(Section *, const nbt::NBT &);
+void v2836(Section *, const nbt::NBT &, const Section::biome_filter &);
 
-void v5131(Section *, const nbt::NBT &);
+void v5131(Section *, const nbt::NBT &, const Section::biome_filter &);
 
-void catchall(Section *, const nbt::NBT &);
+void catchall(Section *, const nbt::NBT &, const Section::biome_filter &);
 } // namespace biomes_versions
 } // namespace versions
 } // namespace mcmap

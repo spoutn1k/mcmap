@@ -62,8 +62,9 @@ struct Chunk {
   // Read the structures starting in a raw chunk, each with the boxes of its pieces
   static void read_structure_starts(const nbt_t &, std::vector<Structure> &);
 
-  // Read the topmost section of a raw chunk holding biomes, without decoding the others; biomes are only stored in sections since 1.18
-  static bool read_top_biomes(const nbt_t &, section_t &);
+  // Read the sections of a raw chunk holding biomes from the top down, with only their biomes, decoded for the sections whose palette the filter accepts; the filter gets the palettes from the top down too. Biomes are only stored in sections since 1.18
+  static bool read_biomes(const nbt_t &, section_array_t &,
+                          const Section::biome_filter &);
 };
 
 } // namespace mcmap

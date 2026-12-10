@@ -226,9 +226,10 @@ void catchall(Section *, const nbt::NBT &) {
 
 namespace biomes_versions {
 namespace {
-// Read the biome palette of a section, then return its data array if it holds `entries` indexes, with the length in bits of an index; nullptr when there is no data to decode
+// Read the biome palette of a section, then return its data array if it holds `entries` indexes and the filter accepts the palette, with the length in bits of an index; nullptr when there is no data to decode
 const nbt::NBT::tag_long_array_t *read_biomes(Section *target,
                                               const nbt::NBT &raw_section,
+                                              const Section::biome_filter &decode,
                                               const size_t entries,
                                               uint8_t &bits) {
   if (!raw_section.contains("biomes") ||
@@ -240,7 +241,8 @@ const nbt::NBT::tag_long_array_t *read_biomes(Section *target,
   for (const auto &biome : biomes["palette"])
     target->biome_palette.push_back(biome.get<std::string>());
 
-  if (!biomes.contains("data"))
+  // The filter gets every palette read, even the ones of a single biome with no data
+  if (!decode(target->biome_palette) || !biomes.contains("data"))
     return nullptr;
 
   const nbt::NBT::tag_long_array_t *data =
@@ -265,11 +267,12 @@ const nbt::NBT::tag_long_array_t *read_biomes(Section *target,
 }
 } // namespace
 
-void v2836(Section *target, const nbt::NBT &raw_section) {
+void v2836(Section *target, const nbt::NBT &raw_section,
+           const Section::biome_filter &decode) {
   // NEW in 1.18, biomes moved from the chunk to the sections, with a palette of namespaced ids like the blocks. They are stored per cell of 4x4x4 blocks, indexed x + 4z + 16y. The length in bits of an index is the log2 of the palette's size, with no minimum, and a section with a single biome has no data array.
   uint8_t bits;
   const nbt::NBT::tag_long_array_t *data =
-      read_biomes(target, raw_section, 64, bits);
+      read_biomes(target, raw_section, decode, 64, bits);
 
   if (!data)
     return;
@@ -287,12 +290,13 @@ void v2836(Section *target, const nbt::NBT &raw_section) {
   }
 }
 
-void v5131(Section *target, const nbt::NBT &raw_section) {
+void v5131(Section *target, const nbt::NBT &raw_section,
+           const Section::biome_filter &decode) {
   // NEW in 26.4, biomes are stored per block instead of per cell of 4x4x4 blocks, in the layout of the block states but with no minimum length for an index. First seen in 26.4-pre-1: an earlier 26.4 snapshot may have introduced it.
   Section::block_array indexes;
   uint8_t bits;
   const nbt::NBT::tag_long_array_t *data =
-      read_biomes(target, raw_section, indexes.size(), bits);
+      read_biomes(target, raw_section, decode, indexes.size(), bits);
 
   if (!data)
     return;
@@ -301,7 +305,7 @@ void v5131(Section *target, const nbt::NBT &raw_section) {
   std::copy(indexes.begin(), indexes.end(), target->biomes.begin());
 }
 
-void catchall(Section *, const nbt::NBT &) {
+void catchall(Section *, const nbt::NBT &, const Section::biome_filter &) {
   // Before 1.18, biomes are stored per chunk as numeric ids
 }
 } // namespace biomes_versions

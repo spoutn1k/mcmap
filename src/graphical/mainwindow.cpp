@@ -658,10 +658,10 @@ void MainWindow::on_actionShowMap_triggered() {
     mapWindow->setCentralWidget(map);
     mapWindow->resize(900, 700);
 
-    // The layers of the map in a menu under the title bar, kept in the window rather than in the menu bar of macOS
+    // The menus of the map under the title bar, kept in the window rather than in the menu bar of macOS
     QMenuBar *menus = mapWindow->menuBar();
     menus->setNativeMenuBar(false);
-    menus->addMenu("Layers")->addActions(map->actions());
+    menus->addActions(map->actions());
 
     // An area selected on the map becomes the box coordinates, checked as if typed in
     connect(map, &TopDownView::selected, this,

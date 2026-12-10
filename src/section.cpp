@@ -11,7 +11,9 @@ std::map<int, std::function<void(Section *, const nbt::NBT &)>> init = {
     {1628, init_versions::v1628}, {0, init_versions::catchall},
 };
 
-std::map<int, std::function<void(Section *, const nbt::NBT &)>> biomes = {
+std::map<int, std::function<void(Section *, const nbt::NBT &,
+                                 const Section::biome_filter &)>>
+    biomes = {
     {5131, biomes_versions::v5131},
     {2836, biomes_versions::v2836},
     {0, biomes_versions::catchall},
@@ -67,22 +69,13 @@ Section::Section(const nbt::NBT &raw_section, const int dataVersion,
     init_it->second(this, raw_section);
   }
 
-  auto biomes_it = compatible(mcmap::versions::biomes, dataVersion);
-
-  if (biomes_it != mcmap::versions::biomes.end())
-    biomes_it->second(this, raw_section);
+  readBiomes(raw_section, dataVersion,
+             [](const std::vector<std::string> &) { return true; });
 
   // Iron out potential corruption errors
   for (block_array::reference index : blocks) {
     if (index > palette.size() - 1) {
       logger::trace("Malformed section: block is undefined in palette");
-      index = 0;
-    }
-  }
-
-  for (biome_array::reference index : biomes) {
-    if (index >= biome_palette.size()) {
-      logger::trace("Malformed section: biome is undefined in palette");
       index = 0;
     }
   }
@@ -97,6 +90,29 @@ Section::Section(const nbt::NBT &raw_section, const int dataVersion,
            i++) {
         lights[i] = blockLights->at(i);
       }
+    }
+  }
+}
+
+Section::Section(const nbt::NBT &raw_section, const int dataVersion,
+                 const biome_filter &decode)
+    : Section() {
+  Y = raw_section["Y"].get<int8_t>();
+  readBiomes(raw_section, dataVersion, decode);
+}
+
+void Section::readBiomes(const nbt::NBT &raw_section, const int dataVersion,
+                         const biome_filter &decode) {
+  auto biomes_it = compatible(mcmap::versions::biomes, dataVersion);
+
+  if (biomes_it != mcmap::versions::biomes.end())
+    biomes_it->second(this, raw_section, decode);
+
+  // Iron out potential corruption errors
+  for (biome_array::reference index : biomes) {
+    if (index >= biome_palette.size()) {
+      logger::trace("Malformed section: biome is undefined in palette");
+      index = 0;
     }
   }
 }
