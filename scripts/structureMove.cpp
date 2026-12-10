@@ -226,6 +226,16 @@ int main(int argc, char **argv) {
                  blocks ? "Copying" : "Registering", structure.id, structure.start.x, structure.start.z,
                  structure.boxes.size(), chunks.size());
 
+    // Chunks the game left waiting to be upgraded are not fully generated, and would otherwise be skipped
+    size_t finished = 0;
+    for (const auto &chunk : chunks)
+      finished += finish_upgrade(destination, chunk);
+
+    if (finished)
+      logger::info("Finished the upgrade the game started on {} chunks of the "
+                   "target, with their former biomes spread per block",
+                   finished);
+
     if (!destination.chunk(structure.start)) {
       logger::error("Chunk {} {} is missing from the target world",
                     structure.start.x, structure.start.z);

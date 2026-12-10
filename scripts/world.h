@@ -9,6 +9,11 @@
 #include <map>
 #include <set>
 
+// Biomes are stored in the sections since 1.18
+#define SECTION_BIOMES 2836
+// Biomes are stored per block instead of per cell of 4x4x4 blocks since 26.4
+#define BLOCK_BIOMES 5131
+
 using mcmap::BoundingBox;
 using ChunkCoordinates = mcmap::Chunk::coordinates;
 
@@ -122,6 +127,16 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
                    Save &destination_entities, const ChunkCoordinates &pos,
                    const std::vector<BoundingBox> &boxes);
 
+// Replace the entities of the target chunk standing in the selected blocks by the ones of the source chunk, as above
+void copy_entities(Save &source, Save &source_entities, Save &destination,
+                   Save &destination_entities, const ChunkCoordinates &pos,
+                   const Selection &selected);
+
+// Add to the target chunk the entities of the source chunk standing in the selected blocks, keeping the ones of the target; an entity whose UUID the target already holds is not added again
+void add_entities(Save &source, Save &source_entities, Save &destination,
+                  Save &destination_entities, const ChunkCoordinates &pos,
+                  const Selection &selected);
+
 // Remove the light stored in a chunk for the game to compute it again, as it would otherwise keep the light of blocks no longer there
 void erase_light(nbt::NBT &chunk);
 
@@ -135,3 +150,9 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
 // Copy the blocks of the source chunk inside the boxes to the target chunk, as above
 bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
                 const std::vector<BoundingBox> &boxes);
+
+// Finish the upgrade the game started on a chunk saved before 26.4, left waiting for its biomes to be generated again per block: they are spread from the cells the game kept instead. Returns false if the chunk is not waiting for this alone, the chunk being then partly modified.
+bool finish_upgrade(nbt::NBT &chunk);
+
+// Finish the upgrade of the chunk at the position if the world holds it waiting for it, as above, keeping it with the chunks of the world to write; returns whether it was finished
+bool finish_upgrade(Save &world, const ChunkCoordinates &pos);

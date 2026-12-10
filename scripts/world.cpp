@@ -1,5 +1,6 @@
 #include "./world.h"
 #include <cmath>
+#include <nbt/hash.hpp>
 
 nbt::NBT *chunk_list(nbt::NBT &chunk, const std::string &modern,
                      const std::string &legacy) {
@@ -71,6 +72,15 @@ nbt::NBT *entity_list(Save &world, Save &entities, const ChunkCoordinates &pos,
 void copy_entities(Save &source, Save &source_entities, Save &destination,
                    Save &destination_entities, const ChunkCoordinates &pos,
                    const std::vector<BoundingBox> &boxes) {
+  copy_entities(source, source_entities, destination, destination_entities,
+                pos, [&boxes](int32_t x, int32_t y, int32_t z) {
+                  return inside(boxes, x, y, z);
+                });
+}
+
+void copy_entities(Save &source, Save &source_entities, Save &destination,
+                   Save &destination_entities, const ChunkCoordinates &pos,
+                   const Selection &selected) {
   auto standing = [&](const nbt::NBT &entity) {
     if (!entity.contains("Pos"))
       return false;
@@ -78,9 +88,9 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
     const auto *coordinates = entity["Pos"].get<const nbt::NBT::tag_list_t *>();
 
     return coordinates && coordinates->size() == 3 &&
-           inside(boxes, int32_t(std::floor((*coordinates)[0].get<double>())),
-                  int32_t(std::floor((*coordinates)[1].get<double>())),
-                  int32_t(std::floor((*coordinates)[2].get<double>())));
+           selected(int32_t(std::floor((*coordinates)[0].get<double>())),
+                    int32_t(std::floor((*coordinates)[1].get<double>())),
+                    int32_t(std::floor((*coordinates)[2].get<double>())));
   };
 
   const nbt::NBT *from = entity_list(source, source_entities, pos, false);
@@ -94,6 +104,59 @@ void copy_entities(Save &source, Save &source_entities, Save &destination,
     return;
 
   logger::debug("Chunk {} {}: copied entities", pos.x, pos.z);
+
+  if (mcmap::Chunk::level(*destination.chunk(pos)).contains("Entities"))
+    destination.modified.insert(pos);
+  else
+    destination_entities.modified.insert(pos);
+}
+
+void add_entities(Save &source, Save &source_entities, Save &destination,
+                  Save &destination_entities, const ChunkCoordinates &pos,
+                  const Selection &selected) {
+  auto standing = [&](const nbt::NBT &entity) {
+    if (!entity.contains("Pos"))
+      return false;
+
+    const auto *coordinates = entity["Pos"].get<const nbt::NBT::tag_list_t *>();
+
+    return coordinates && coordinates->size() == 3 &&
+           selected(int32_t(std::floor((*coordinates)[0].get<double>())),
+                    int32_t(std::floor((*coordinates)[1].get<double>())),
+                    int32_t(std::floor((*coordinates)[2].get<double>())));
+  };
+
+  const nbt::NBT *from = entity_list(source, source_entities, pos, false);
+  if (!from || !std::any_of(from->begin(), from->end(), standing))
+    return;
+
+  nbt::NBT *to = entity_list(destination, destination_entities, pos, true);
+  auto *entries = to->get<nbt::NBT::tag_list_t *>();
+
+  // The entities already in the target, riders included as they are stored in their mount
+  std::set<size_t> present;
+  const std::function<void(const nbt::NBT &)> known = [&](const nbt::NBT &entity) {
+    if (entity.contains("UUID"))
+      present.insert(nbt::hash(entity["UUID"]));
+    if (entity.contains("Passengers"))
+      for (const auto &rider : entity["Passengers"])
+        known(rider);
+  };
+  for (const auto &entity : *entries)
+    known(entity);
+
+  size_t added = 0;
+  for (const auto &entity : *from)
+    if (standing(entity) && !(entity.contains("UUID") &&
+                              present.count(nbt::hash(entity["UUID"])))) {
+      entries->push_back(entity);
+      added++;
+    }
+
+  if (!added)
+    return;
+
+  logger::debug("Chunk {} {}: added {} entities", pos.x, pos.z, added);
 
   if (mcmap::Chunk::level(*destination.chunk(pos)).contains("Entities"))
     destination.modified.insert(pos);
@@ -247,5 +310,60 @@ bool copy_chunk(Save &source, Save &destination, const ChunkCoordinates &pos,
   mcmap::Chunk::level(*to).erase("Heightmaps");
 
   destination.modified.insert(pos);
+  return true;
+}
+
+// Finish the upgrade the game started on a chunk saved before 26.4, left waiting for its biomes to be generated again per block: they are spread from the cells the game kept instead. Returns false if the chunk is not waiting for this alone, the chunk being then partly modified.
+bool finish_upgrade(nbt::NBT &chunk) {
+  if (!chunk.is_compound() || !chunk.contains("retrogen") ||
+      chunk["DataVersion"].get<int>() < BLOCK_BIOMES)
+    return false;
+
+  const nbt::NBT &retrogen = chunk["retrogen"];
+
+  if (!retrogen.contains("target_status") ||
+      !retrogen.contains("statuses_to_rerun") ||
+      retrogen["statuses_to_rerun"].size() != 1 ||
+      retrogen["statuses_to_rerun"][0].get<std::string>() != "minecraft:biomes")
+    return false;
+
+  // A chunk being generated holds its entities, which the full ones keep in the entity regions
+  if (chunk.contains("entities") && chunk["entities"].size())
+    return false;
+
+  nbt::NBT *sections = chunk_list(chunk, "sections", "Sections");
+  if (!sections)
+    return false;
+
+  for (auto &raw : *sections) {
+    if (!raw.contains("Y") || !raw.contains("noise_biomes"))
+      continue;
+
+    const nbt::NBT cells(nbt::NBT::tag_compound_t(
+        {{"Y", raw["Y"]}, {"biomes", raw["noise_biomes"]}}));
+
+    if (!Section(cells, BLOCK_BIOMES - 1)
+             .to_nbt(raw, chunk["DataVersion"].get<int>()))
+      return false;
+
+    raw.erase("noise_biomes");
+  }
+
+  chunk["status"] = nbt::NBT(retrogen["target_status"].get<std::string>(),
+                             "status");
+  chunk.erase("retrogen");
+  chunk.erase("entities");
+  return true;
+}
+
+bool finish_upgrade(Save &world, const ChunkCoordinates &pos) {
+  nbt::NBT chunk;
+
+  if (world.chunk(pos) || !world.region(pos).get_chunk(pos, chunk) ||
+      !finish_upgrade(chunk))
+    return false;
+
+  world.chunks[pos] = std::move(chunk);
+  world.modified.insert(pos);
   return true;
 }

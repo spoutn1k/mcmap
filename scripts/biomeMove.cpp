@@ -1,12 +1,10 @@
 #include "../src/biome.h"
 #include "./world.h"
 #include <bitset>
+#include <iostream>
 #include <optional>
+#include <unistd.h>
 
-// Biomes are stored in the sections since 1.18
-#define SECTION_BIOMES 2836
-// Biomes are stored per block instead of per cell of 4x4x4 blocks since 26.4
-#define BLOCK_BIOMES 5131
 
 // Blocks of a chunk, as a mask per section indexed like the block states: x + 16z + 256y
 using Blocks = std::map<int8_t, std::bitset<4096>>;
@@ -131,6 +129,111 @@ Blocks without_flows(nbt::NBT &chunk, const Blocks &selected) {
   return kept;
 }
 
+// Whether a block is part of the generated terrain, which the import replaces without asking: air, fluids, stone and the like, and ores
+bool natural(const BlockState &state) {
+  static const std::set<std::string> terrain = {
+      "minecraft:air",        "minecraft:cave_air",
+      "minecraft:void_air",   "minecraft:water",
+      "minecraft:lava",       "minecraft:stone",
+      "minecraft:deepslate",  "minecraft:granite",
+      "minecraft:diorite",    "minecraft:andesite",
+      "minecraft:tuff",       "minecraft:calcite",
+      "minecraft:dirt",       "minecraft:gravel",
+      "minecraft:sand",       "minecraft:red_sand",
+      "minecraft:clay",       "minecraft:bedrock",
+      "minecraft:netherrack", "minecraft:end_stone",
+      "minecraft:blackstone", "minecraft:basalt",
+      "minecraft:smooth_basalt", "minecraft:ancient_debris",
+  };
+  const std::string suffix = "_ore";
+
+  return terrain.count(state.id) ||
+         (state.id.size() > suffix.size() &&
+          state.id.compare(state.id.size() - suffix.size(), suffix.size(),
+                           suffix) == 0);
+}
+
+// The blocks to copy whose block in the target is not natural and differs from the one of the source, which the import would overwrite; counted per block id in `found`
+Blocks conflicts(nbt::NBT &from, nbt::NBT &to, const Blocks &copied,
+                 std::map<std::string, size_t> &found) {
+  Blocks conflicting;
+  const int source_version = from["DataVersion"].get<int>(),
+            target_version = to["DataVersion"].get<int>();
+  std::map<int8_t, const nbt::NBT *> source_sections;
+
+  for (const auto &raw : *chunk_list(from, "sections", "Sections"))
+    if (raw.contains("Y"))
+      source_sections[raw["Y"].get<int8_t>()] = &raw;
+
+  for (const auto &raw : *chunk_list(to, "sections", "Sections")) {
+    if (!raw.contains("Y"))
+      continue;
+
+    const int8_t Y = raw["Y"].get<int8_t>();
+    auto blocks = copied.find(Y);
+
+    if (blocks == copied.end())
+      continue;
+
+    const Section target(raw, target_version);
+    if (target.palette.empty())
+      continue;
+
+    auto origin = source_sections.find(Y);
+    std::optional<Section> source;
+    if (origin != source_sections.end())
+      source.emplace(*origin->second, source_version);
+
+    std::bitset<4096> mask;
+
+    for (size_t index = 0; index < blocks->second.size(); index++) {
+      if (!blocks->second[index])
+        continue;
+
+      const BlockState &state = target.palette[target.blocks[index]];
+
+      if (natural(state) ||
+          (source && !source->palette.empty() &&
+           source->palette[source->blocks[index]] == state))
+        continue;
+
+      mask.set(index);
+      found[state.id]++;
+    }
+
+    if (mask.any())
+      conflicting[Y] = mask;
+  }
+
+  return conflicting;
+}
+
+// Ask on the terminal whether to overwrite the blocks; std::nullopt if no answer can be read
+std::optional<bool> ask_overwrite() {
+  if (!isatty(STDIN_FILENO))
+    return std::nullopt;
+
+  fmt::print(stderr, "Overwrite them with the blocks of the source? [y/N] ");
+  std::string answer;
+
+  if (!std::getline(std::cin, answer))
+    return std::nullopt;
+
+  return !answer.empty() && (answer[0] == 'y' || answer[0] == 'Y');
+}
+
+// The blocks of a chunk as a selection of world positions
+Selection within(const ChunkCoordinates &pos, const Blocks &blocks) {
+  return [pos, &blocks](int32_t x, int32_t y, int32_t z) {
+    if ((x >> 4) != pos.x || (z >> 4) != pos.z)
+      return false;
+
+    const auto section = blocks.find(int8_t(y >> 4));
+    return section != blocks.end() &&
+           section->second[(x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f)];
+  };
+}
+
 // Blocks of the biomes in each chunk of the source, read on demand; std::nullopt for the chunks missing or not fully generated
 struct Index {
   Save &world;
@@ -185,8 +288,9 @@ void scan(const fs::path &directory, const std::set<std::string> &biomes,
   }
 }
 
-// The blocks of the biomes connected through their faces to the ones in the column of blocks at X Z; returns false if the column holds none of the biomes
-bool flood(Index &index, const int32_t X, const int32_t Z,
+// The blocks of the biomes connected through their faces to the ones in the column of blocks at X Z, or to the block at X Y Z alone when Y is given; returns false if none of them is of the biomes
+bool flood(Index &index, const int32_t X, const std::optional<int32_t> Y,
+           const int32_t Z,
            std::map<ChunkCoordinates, Blocks> &selected) {
   std::vector<std::array<int32_t, 3>> pending;
 
@@ -217,9 +321,12 @@ bool flood(Index &index, const int32_t X, const int32_t Z,
   if (!column)
     return false;
 
-  for (const auto &[Y, blocks] : *column)
-    for (int32_t y = Y << 4; y < (Y << 4) + 16; y++)
-      visit(X, y, Z);
+  if (Y)
+    visit(X, *Y, Z);
+  else
+    for (const auto &[section, blocks] : *column)
+      for (int32_t y = section << 4; y < (section << 4) + 16; y++)
+        visit(X, y, Z);
 
   if (pending.empty())
     return false;
@@ -237,6 +344,85 @@ bool flood(Index &index, const int32_t X, const int32_t Z,
   }
 
   return true;
+}
+
+// An area of blocks connected through their faces: its size, its extent, and the column of a block of it, to give to import it
+struct Area {
+  size_t blocks = 0;
+  int32_t minX = INT32_MAX, minY = INT32_MAX, minZ = INT32_MAX,
+          maxX = INT32_MIN, maxY = INT32_MIN, maxZ = INT32_MIN;
+  int32_t X = 0, Y = 0, Z = 0;
+};
+
+// Split the blocks into the areas connected through their faces, the largest first
+std::vector<Area> components(const std::map<ChunkCoordinates, Blocks> &all) {
+  std::map<ChunkCoordinates, Blocks> seen;
+  std::vector<Area> found;
+
+  const auto selected = [&](const int32_t x, const int32_t y, const int32_t z) {
+    const auto chunk = all.find({x >> 4, z >> 4});
+    if (chunk == all.end())
+      return false;
+    const auto section = chunk->second.find(int8_t(y >> 4));
+    return section != chunk->second.end() &&
+           section->second[(x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f)];
+  };
+
+  // Mark a block as seen, returning whether it was not yet
+  const auto mark = [&](const int32_t x, const int32_t y, const int32_t z) {
+    auto &mask = seen[{x >> 4, z >> 4}][int8_t(y >> 4)];
+    const size_t index = (x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f);
+    if (mask[index])
+      return false;
+    mask.set(index);
+    return true;
+  };
+
+  for (const auto &[pos, sections] : all)
+    for (const auto &[Y, mask] : sections)
+      for (size_t index = 0; index < mask.size(); index++) {
+        const int32_t x = (pos.x << 4) + (index & 0x0f),
+                      y = (Y << 4) + (index >> 8),
+                      z = (pos.z << 4) + ((index >> 4) & 0x0f);
+
+        if (!mask[index] || !mark(x, y, z))
+          continue;
+
+        Area area;
+        area.X = x;
+        area.Y = y;
+        area.Z = z;
+        std::vector<std::array<int32_t, 3>> pending = {{x, y, z}};
+
+        while (!pending.empty()) {
+          const auto [bx, by, bz] = pending.back();
+          pending.pop_back();
+
+          area.blocks++;
+          area.minX = std::min(area.minX, bx);
+          area.maxX = std::max(area.maxX, bx);
+          area.minY = std::min(area.minY, by);
+          area.maxY = std::max(area.maxY, by);
+          area.minZ = std::min(area.minZ, bz);
+          area.maxZ = std::max(area.maxZ, bz);
+
+          const std::array<int32_t, 3> next[] = {
+              {bx + 1, by, bz}, {bx - 1, by, bz}, {bx, by + 1, bz},
+              {bx, by - 1, bz}, {bx, by, bz + 1}, {bx, by, bz - 1}};
+
+          for (const auto &[nx, ny, nz] : next)
+            if (selected(nx, ny, nz) && mark(nx, ny, nz))
+              pending.push_back({nx, ny, nz});
+        }
+
+        found.push_back(area);
+      }
+
+  std::sort(found.begin(), found.end(), [](const Area &a, const Area &b) {
+    return a.blocks > b.blocks;
+  });
+
+  return found;
 }
 
 // Whether one of the blocks is on the side of their chunk facing dx dz
@@ -270,49 +456,6 @@ ungenerated(Index &index, Save &destination,
     }
 
   return missing;
-}
-
-// Finish the upgrade the game started on a chunk saved before 26.4, left waiting for its biomes to be generated again per block: they are spread from the cells the game kept instead. Returns false if the chunk is not waiting for this alone, the chunk being then partly modified.
-bool finish_upgrade(nbt::NBT &chunk) {
-  if (!chunk.is_compound() || !chunk.contains("retrogen") ||
-      chunk["DataVersion"].get<int>() < BLOCK_BIOMES)
-    return false;
-
-  const nbt::NBT &retrogen = chunk["retrogen"];
-
-  if (!retrogen.contains("target_status") ||
-      !retrogen.contains("statuses_to_rerun") ||
-      retrogen["statuses_to_rerun"].size() != 1 ||
-      retrogen["statuses_to_rerun"][0].get<std::string>() != "minecraft:biomes")
-    return false;
-
-  // A chunk being generated holds its entities, which the full ones keep in the entity regions
-  if (chunk.contains("entities") && chunk["entities"].size())
-    return false;
-
-  nbt::NBT *sections = chunk_list(chunk, "sections", "Sections");
-  if (!sections)
-    return false;
-
-  for (auto &raw : *sections) {
-    if (!raw.contains("Y") || !raw.contains("noise_biomes"))
-      continue;
-
-    const nbt::NBT cells(nbt::NBT::tag_compound_t(
-        {{"Y", raw["Y"]}, {"biomes", raw["noise_biomes"]}}));
-
-    if (!Section(cells, BLOCK_BIOMES - 1)
-             .to_nbt(raw, chunk["DataVersion"].get<int>()))
-      return false;
-
-    raw.erase("noise_biomes");
-  }
-
-  chunk["status"] = nbt::NBT(retrogen["target_status"].get<std::string>(),
-                             "status");
-  chunk.erase("retrogen");
-  chunk.erase("entities");
-  return true;
 }
 
 // The selected chunks of the target the game has yet to upgrade to hold the biomes of the source per block: saved before 26.4, or upgraded but left with more to generate than their biomes
@@ -381,20 +524,33 @@ areas(const std::set<ChunkCoordinates> &chunks) {
 void usage(const char *binary) {
   fmt::print(stderr,
              "Usage: {} [options] -biome NAME [-biome NAME ...] SOURCE TARGET "
-             "[X Z]\n\n"
+             "[X [Y] Z]\n\n"
              "Copy the blocks of the SOURCE world whose biome is one of the "
              "biomes to the same\nposition in the TARGET world, which is "
              "modified in place: blocks, biomes, block\nentities and ticks. "
              "With a block position X Z, only copy the blocks of the\nbiomes "
              "connected through their faces to the ones in the column of "
-             "blocks at X Z.\n"
+             "blocks at X Z;\nwith X Y Z, only the ones connected to that "
+             "block.\n"
              "Nothing is copied if the biomes border chunks the SOURCE has not "
              "generated\nbut the TARGET has, or cover chunks of the TARGET the "
              "game has yet to upgrade\nto hold them.\n\n"
              "  -biome NAME        biome to import, as minecraft:sulfur_caves; "
              "repeatable\n"
              "  -dim[ension] NAME  dimension to use; default is overworld\n"
+             "  -entities          also copy the entities standing in the "
+             "biomes, keeping the\n                     ones of the target; an "
+             "entity the target holds is not\n                     added again\n"
+             "  -keep              keep the blocks of the target that are not "
+             "natural terrain,\n                     as opposed to stone, ores, "
+             "air or water, instead of asking\n"
+             "  -list              list the areas of the biomes in the "
+             "SOURCE, connected\n                     through their faces, with "
+             "a position X Y Z to import each;\n                     nothing is "
+             "copied\n"
              "  -n                 dry run, do not write anything\n"
+             "  -overwrite         overwrite the blocks of the target that are "
+             "not natural\n                     terrain instead of asking\n"
              "  -relight           erase the light stored in and around the "
              "modified chunks,\n                     for the game to compute "
              "it again\n"
@@ -408,7 +564,8 @@ int main(int argc, char **argv) {
 
   Dimension dim("overworld");
   std::set<std::string> biomes;
-  bool dry_run = false, relight = false;
+  bool dry_run = false, relight = false, entities = false, list = false;
+  std::optional<bool> overwrite;
   std::vector<std::string> positional;
 
   for (int i = 1; i < argc; i++) {
@@ -422,8 +579,16 @@ int main(int argc, char **argv) {
     }
     else if (option == "-n")
       dry_run = true;
+    else if (option == "-list")
+      list = true;
+    else if (option == "-entities")
+      entities = true;
     else if (option == "-relight")
       relight = true;
+    else if (option == "-overwrite")
+      overwrite = true;
+    else if (option == "-keep")
+      overwrite = false;
     else if (option == "-v" || option == "-verbose")
       logger::set_level(spdlog::level::debug);
     else if (option == "-h" || option == "-help") {
@@ -433,11 +598,12 @@ int main(int argc, char **argv) {
       positional.push_back(option);
   }
 
-  const bool targeted = positional.size() == 4;
+  const bool targeted = positional.size() == 4 || positional.size() == 5;
+  bool numeric = true;
+  for (size_t i = 2; i < positional.size(); i++)
+    numeric &= isNumeric(positional[i].c_str());
 
-  if ((positional.size() != 2 && !targeted) || biomes.empty() ||
-      (targeted && (!isNumeric(positional[2].c_str()) ||
-                    !isNumeric(positional[3].c_str())))) {
+  if ((positional.size() != 2 && !targeted) || biomes.empty() || !numeric) {
     usage(argv[0]);
     return 1;
   }
@@ -457,17 +623,37 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  Save source(source_dir), destination(target_dir);
+  Save source(source_dir), destination(target_dir),
+      source_entities(source_dir.parent_path() / "entities", false),
+      destination_entities(target_dir.parent_path() / "entities", false);
 
   // Find the blocks without keeping the source chunks in memory: only the selected ones are loaded again below
   std::map<ChunkCoordinates, Blocks> selected;
   Index index{source, biomes, {}};
 
+  if (list) {
+    scan(source_dir, biomes, selected);
+    const auto found = components(selected);
+
+    logger::info("{} areas of the biomes in the source", found.size());
+    for (const auto &area : found)
+      fmt::print("{} {} {}\t{} blocks\tfrom {} {} {} to {} {} {}\n", area.X,
+                 area.Y, area.Z, area.blocks, area.minX, area.minY, area.minZ,
+                 area.maxX, area.maxY, area.maxZ);
+
+    return 0;
+  }
+
   if (targeted) {
     const int32_t X = atoi(positional[2].c_str()),
-                  Z = atoi(positional[3].c_str());
-    if (!flood(index, X, Z, selected)) {
-      logger::error("None of the biomes found in the source at {} {}", X, Z);
+                  Z = atoi(positional.back().c_str());
+    std::optional<int32_t> Y;
+    if (positional.size() == 5)
+      Y = atoi(positional[3].c_str());
+
+    if (!flood(index, X, Y, Z, selected)) {
+      logger::error("None of the biomes found in the source at {}{} {}", X,
+                    Y ? fmt::format(" {}", *Y) : "", Z);
       return 1;
     }
 
@@ -520,16 +706,8 @@ int main(int argc, char **argv) {
 
   size_t finished = 0;
 
-  for (const auto &[pos, blocks] : selected) {
-    nbt::NBT chunk;
-
-    if (!destination.chunk(pos) &&
-        destination.region(pos).get_chunk(pos, chunk) &&
-        finish_upgrade(chunk)) {
-      destination.chunks[pos] = std::move(chunk);
-      finished++;
-    }
-  }
+  for (const auto &[pos, blocks] : selected)
+    finished += finish_upgrade(destination, pos);
 
   if (finished)
     logger::info("Finished the upgrade the game started on {} chunks of the "
@@ -554,7 +732,10 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  size_t copied = 0, skipped = 0;
+  // The blocks to copy per chunk, and the ones of them the target holds something not natural at
+  std::map<ChunkCoordinates, Blocks> to_copy, conflicting;
+  std::map<std::string, size_t> found;
+  size_t skipped = 0;
 
   for (const auto &[pos, sections] : selected) {
     nbt::NBT *to = destination.chunk(pos);
@@ -575,7 +756,69 @@ int main(int argc, char **argv) {
     }
 
     // Flowing water and lava are left out of the blocks, the target keeping its own there, but not out of the biomes
-    const Blocks kept = without_flows(*source.chunk(pos), sections);
+    Blocks kept = without_flows(*source.chunk(pos), sections);
+    Blocks conflict = conflicts(*source.chunk(pos), *to, kept, found);
+
+    if (!conflict.empty())
+      conflicting.emplace(pos, std::move(conflict));
+    to_copy.emplace(pos, std::move(kept));
+  }
+
+  if (!conflicting.empty()) {
+    size_t total = 0;
+    std::set<ChunkCoordinates> chunks;
+    std::vector<std::pair<size_t, std::string>> ids;
+
+    for (const auto &[pos, sections] : conflicting) {
+      chunks.insert(pos);
+      for (const auto &[Y, blocks] : sections)
+        total += blocks.count();
+    }
+
+    for (const auto &[id, count] : found)
+      ids.push_back({count, id});
+    std::sort(ids.rbegin(), ids.rend());
+
+    const auto groups = areas(chunks);
+
+    logger::warn("The import would overwrite {} blocks of the target that are "
+                 "not natural terrain, over {} chunks in {} areas:",
+                 total, chunks.size(), groups.size());
+
+    for (size_t i = 0; i < ids.size() && i < 10; i++)
+      logger::warn("  {} {}", ids[i].first, ids[i].second);
+    if (ids.size() > 10)
+      logger::warn("  and {} other kinds of blocks", ids.size() - 10);
+
+    for (const auto &[size, center] : groups)
+      logger::warn("  {} chunks around block {} {}", size, (center.x << 4) + 8,
+                   (center.z << 4) + 8);
+
+    if (!overwrite) {
+      overwrite = ask_overwrite();
+
+      if (!overwrite) {
+        logger::error("No answer to read; pass -overwrite or -keep to choose");
+        return 1;
+      }
+    }
+
+    if (!*overwrite) {
+      for (const auto &[pos, sections] : conflicting)
+        for (const auto &[Y, blocks] : sections)
+          to_copy[pos][Y] &= ~blocks;
+
+      logger::info("Keeping the {} blocks of the target, the biomes are still "
+                   "imported there",
+                   total);
+    }
+  }
+
+  size_t copied = 0;
+
+  for (const auto &[pos, kept] : to_copy) {
+    nbt::NBT *to = destination.chunk(pos);
+    const Blocks &sections = selected.at(pos);
 
     size_t count = 0;
     for (const auto &[Y, blocks] : kept)
@@ -584,18 +827,13 @@ int main(int argc, char **argv) {
     logger::debug("Chunk {} {}: copying {} blocks over {} sections", pos.x,
                   pos.z, count, sections.size());
 
-    const Selection chosen = [pos = pos, &kept](int32_t x, int32_t y,
-                                                int32_t z) {
-      if ((x >> 4) != pos.x || (z >> 4) != pos.z)
-        return false;
-
-      const auto section = kept.find(int8_t(y >> 4));
-      return section != kept.end() &&
-             section->second[(x & 0x0f) + 16 * (z & 0x0f) + 256 * (y & 0x0f)];
-    };
-
-    if (!copy_chunk(source, destination, pos, chosen))
+    if (!copy_chunk(source, destination, pos, within(pos, kept)))
       return 1;
+
+    // The entities of the source standing in the biomes, flowing fluids included, are added to the ones of the target
+    if (entities)
+      add_entities(source, source_entities, destination, destination_entities,
+                   pos, within(pos, sections));
 
     if (!copy_biomes(*source.chunk(pos), *to, sections))
       return 1;
@@ -611,16 +849,19 @@ int main(int argc, char **argv) {
     erase_light_around(destination);
 
   if (dry_run) {
-    logger::info("Dry run: {} chunks would be written",
-                 destination.modified.size());
+    logger::info("Dry run: {} chunks and {} entity chunks would be written",
+                 destination.modified.size(),
+                 destination_entities.modified.size());
     return 0;
   }
 
-  if (!destination.save()) {
+  if (!destination.save() || !destination_entities.save()) {
     logger::error("Writing the target world failed");
     return 1;
   }
 
-  logger::info("Wrote {} chunks", destination.modified.size());
+  logger::info("Wrote {} chunks and {} entity chunks",
+               destination.modified.size(),
+               destination_entities.modified.size());
   return 0;
 }
