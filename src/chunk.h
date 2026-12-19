@@ -34,8 +34,8 @@ struct Chunk {
   // Not fully generated: only loaded when debugging, to be drawn as a see-through ghost
   bool ghost;
 
-  // Bounding boxes of the pieces of the structures starting in this chunk
-  box_array starts;
+  // The structures starting in this chunk
+  std::vector<Structure> starts;
   // Chunks holding the starts of the structures overlapping this chunk
   std::vector<coordinates> references;
   // Bounding boxes overlapping this chunk, resolved by the world loader
@@ -58,12 +58,9 @@ struct Chunk {
   // Compound holding the chunk data, moved out of `Level` in 1.18
   static nbt_t &level(nbt_t &);
 
-  // Read the structure starts and references of a raw chunk
-  static void read_structures(const nbt_t &, box_array &,
+  // Read the structures starting in a raw chunk, each with the boxes of its pieces, and the chunks its references point to
+  static void read_structures(const nbt_t &, std::vector<Structure> &,
                               std::vector<coordinates> &);
-
-  // Read the structures starting in a raw chunk, each with the boxes of its pieces
-  static void read_structure_starts(const nbt_t &, std::vector<Structure> &);
 
   // Read the sections of a raw chunk holding biomes from the top down, with only their biomes, decoded for the sections whose palette the filter accepts; the filter gets the palettes from the top down too. Biomes are only stored in sections since 1.18
   static bool read_biomes(const nbt_t &, section_array_t &,

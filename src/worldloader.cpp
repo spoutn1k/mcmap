@@ -71,19 +71,20 @@ void Data::loadChunk(const ChunkCoordinates coords) {
   chunks[coords] = std::move(chunk);
 }
 
-const Data::Chunk::box_array &Data::startsAt(const ChunkCoordinates coords) {
+const std::vector<mcmap::Structure> &
+Data::startsAt(const ChunkCoordinates coords) {
   auto query = starts.find(coords);
 
   if (query == starts.end()) {
     // Only the structure data is needed, skip decoding the sections
     nbt::NBT data;
-    Chunk::box_array boxes;
+    std::vector<mcmap::Structure> found;
     std::vector<ChunkCoordinates> unused;
 
     if (readChunk(coords, data))
-      Chunk::read_structures(data, boxes, unused);
+      Chunk::read_structures(data, found, unused);
 
-    query = starts.emplace(coords, std::move(boxes)).first;
+    query = starts.emplace(coords, std::move(found)).first;
   }
 
   return query->second;
@@ -98,9 +99,10 @@ void Data::resolveStructures(Chunk &chunk) {
   sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
 
   for (const auto &source : sources)
-    for (const auto &box : startsAt(source))
-      if (box.overlaps_chunk(chunk.position.x, chunk.position.z))
-        chunk.structures.push_back(box);
+    for (const auto &structure : startsAt(source))
+      for (const auto &box : structure.pieces)
+        if (box.overlaps_chunk(chunk.position.x, chunk.position.z))
+          chunk.structures.push_back(box);
 }
 
 const Data::Chunk &Data::chunkAt(const ChunkCoordinates coords,

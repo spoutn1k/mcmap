@@ -20,19 +20,12 @@ std::map<int, std::function<nbt::NBT(const nbt::NBT &)>> sections = {
     {0, sections_versions::catchall},
 };
 
-std::map<int, std::function<void(const nbt::NBT &, std::vector<BoundingBox> &,
+std::map<int, std::function<void(const nbt::NBT &, std::vector<Structure> &,
                                  std::vector<Coordinates> &)>>
     structures = {
         {2844, structures_versions::v2844},
         {1628, structures_versions::v1628},
         {0, structures_versions::catchall},
-};
-
-std::map<int, std::function<void(const nbt::NBT &, std::vector<Structure> &)>>
-    starts = {
-        {2844, starts_versions::v2844},
-        {1628, starts_versions::v1628},
-        {0, starts_versions::catchall},
 };
 
 } // namespace versions
@@ -126,7 +119,8 @@ nbt::NBT &Chunk::level(nbt::NBT &chunk) {
   return chunk.contains("Level") ? chunk["Level"] : chunk;
 }
 
-void Chunk::read_structures(const nbt::NBT &chunk, box_array &boxes,
+void Chunk::read_structures(const nbt::NBT &chunk,
+                            std::vector<Structure> &structures,
                             std::vector<coordinates> &refs) {
   if (chunk.is_end() || !chunk.contains("DataVersion"))
     return;
@@ -135,19 +129,7 @@ void Chunk::read_structures(const nbt::NBT &chunk, box_array &boxes,
       compatible(versions::structures, chunk["DataVersion"].get<int>());
 
   if (structures_it != versions::structures.end())
-    structures_it->second(chunk, boxes, refs);
-}
-
-void Chunk::read_structure_starts(const nbt::NBT &chunk,
-                                  std::vector<Structure> &structures) {
-  if (chunk.is_end() || !chunk.contains("DataVersion"))
-    return;
-
-  auto starts_it =
-      compatible(versions::starts, chunk["DataVersion"].get<int>());
-
-  if (starts_it != versions::starts.end())
-    starts_it->second(chunk, structures);
+    structures_it->second(chunk, structures, refs);
 }
 
 bool Chunk::read_biomes(const nbt::NBT &chunk, section_array_t &sections,

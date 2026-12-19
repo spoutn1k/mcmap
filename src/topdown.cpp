@@ -256,7 +256,8 @@ void TopDownMap::draw_region(const fs::path &regionDir,
         continue;
 
       // Structures are planned before the terrain is generated, so the ones of chunks still being generated are gathered too
-      Chunk::read_structure_starts(data, found);
+      std::vector<Chunk::coordinates> references;
+      Chunk::read_structures(data, found, references);
 
       top = true;
 

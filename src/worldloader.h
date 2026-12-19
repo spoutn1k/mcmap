@@ -13,7 +13,7 @@ struct Data {
   using Chunk = mcmap::Chunk;
   using ChunkCoordinates = mcmap::Chunk::coordinates;
   using ChunkStore = std::map<ChunkCoordinates, Chunk>;
-  using StartStore = std::map<ChunkCoordinates, Chunk::box_array>;
+  using StartStore = std::map<ChunkCoordinates, std::vector<mcmap::Structure>>;
 
   // The loaded chunks, organized as a map of coordinatesxchunk
   ChunkStore chunks;
@@ -43,8 +43,8 @@ struct Data {
   // Chunk loading - should never be used, called by chunkAt in case of chunk fault
   void loadChunk(const ChunkCoordinates);
 
-  // Bounding boxes of the structures starting in a chunk
-  const Chunk::box_array &startsAt(const ChunkCoordinates);
+  // The structures starting in a chunk
+  const std::vector<mcmap::Structure> &startsAt(const ChunkCoordinates);
   // Gather the bounding boxes of the structures overlapping a chunk
   void resolveStructures(Chunk &);
 
